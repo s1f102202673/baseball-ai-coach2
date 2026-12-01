@@ -1,5 +1,21 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Send, Settings, Users, BarChart3, Shield, MessageSquare, X, Plus, Trash2, Edit2, Save } from 'lucide-react';
+const { useState, useRef, useEffect } = React;
+
+// Lucide風アイコン（ブラウザでそのまま動くよう、外部モジュールに頼らずSVGで定義）
+const makeIcon = (children) => ({ className }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
+);
+const Send = makeIcon(<><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></>);
+const Settings = makeIcon(<><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /><circle cx="12" cy="12" r="3" /></>);
+const Users = makeIcon(<><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></>);
+const BarChart3 = makeIcon(<><path d="M3 3v18h18" /><path d="M18 17V9" /><path d="M13 17V5" /><path d="M8 17v-3" /></>);
+const Shield = makeIcon(<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />);
+const MessageSquare = makeIcon(<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />);
+const X = makeIcon(<><path d="M18 6 6 18" /><path d="m6 6 12 12" /></>);
+const Plus = makeIcon(<><path d="M5 12h14" /><path d="M12 5v14" /></>);
+const Trash2 = makeIcon(<><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /><path d="M10 11v6" /><path d="M14 11v6" /></>);
+const Edit2 = makeIcon(<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />);
+const Save = makeIcon(<><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" /><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" /><path d="M7 3v4a1 1 0 0 0 1 1h7" /></>);
+const Sparkles = makeIcon(<><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z" /><path d="M19 15l.9 2.6L22 18.5l-2.1.9L19 22l-.9-2.6L16 18.5l2.1-.9L19 15z" /></>);
 
 const BaseballAICoach = () => {
   const [messages, setMessages] = useState([
@@ -31,6 +47,7 @@ const BaseballAICoach = () => {
   });
 
   const [fieldPositions, setFieldPositions] = useState({});
+  const [shiftSuggestion, setShiftSuggestion] = useState(null);
   const [benchPlayers, setBenchPlayers] = useState([]);
   const [draggedPlayer, setDraggedPlayer] = useState(null);
 
@@ -242,6 +259,59 @@ const BaseballAICoach = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  // --- 守備シフトAI提案（ルールベース／APIキー不要） ---
+  const gradeValue = { S: 5, A: 4, B: 3, C: 2, D: 1 };
+  const positionWeights = {
+    P: { defense: 0.4, arm: 0.4, speed: 0.2 },
+    C: { defense: 0.5, arm: 0.5, speed: 0.0 },
+    '1B': { defense: 0.7, arm: 0.1, speed: 0.2 },
+    '2B': { defense: 0.5, arm: 0.1, speed: 0.4 },
+    '3B': { defense: 0.4, arm: 0.4, speed: 0.2 },
+    SS: { defense: 0.45, arm: 0.3, speed: 0.25 },
+    LF: { defense: 0.4, arm: 0.3, speed: 0.3 },
+    CF: { defense: 0.3, arm: 0.2, speed: 0.5 },
+    RF: { defense: 0.3, arm: 0.5, speed: 0.2 }
+  };
+  const positionLabels = { P: '投手', C: '捕手', '1B': '一塁手', '2B': '二塁手', '3B': '三塁手', SS: '遊撃手', LF: '左翼手', CF: '中堅手', RF: '右翼手' };
+
+  const scoreForPosition = (player, pos) => {
+    const w = positionWeights[pos];
+    let score = (gradeValue[player.defense] || 2) * w.defense
+      + (gradeValue[player.arm] || 2) * w.arm
+      + (gradeValue[player.speed] || 2) * w.speed;
+    if (player.position === pos) score += 1.5;
+    if (player.throwing === '左' && ['C', '2B', '3B', 'SS'].includes(pos)) score -= 3;
+    return Math.round(score * 100) / 100;
+  };
+
+  const handleSuggestDefense = () => {
+    if (players.length < 9) {
+      alert('9人以上の選手を登録してください');
+      return;
+    }
+    const pairs = [];
+    Object.keys(positionWeights).forEach(pos => {
+      players.forEach(player => pairs.push({ pos, player, score: scoreForPosition(player, pos) }));
+    });
+    pairs.sort((a, b) => b.score - a.score);
+    const usedPlayers = new Set();
+    const usedPos = new Set();
+    const assignment = {};
+    const reasons = [];
+    pairs.forEach(({ pos, player, score }) => {
+      if (usedPlayers.has(player.id) || usedPos.has(pos)) return;
+      usedPlayers.add(player.id);
+      usedPos.add(pos);
+      assignment[pos] = player;
+      const w = positionWeights[pos];
+      const topStat = [['守備力', w.defense], ['肩', w.arm], ['俊敏性', w.speed]].sort((a, b) => b[1] - a[1])[0][0];
+      reasons.push({ pos, player, score, reason: `${positionLabels[pos]}は${topStat}を重視。本職${player.position === pos ? '（本職ボーナスあり）' : `は${player.position}`}、適性スコア ${score}` });
+    });
+    setFieldPositions(assignment);
+    setBenchPlayers(players.filter(pl => !usedPlayers.has(pl.id)));
+    setShiftSuggestion(reasons);
   };
 
   const handleDragStart = (player) => {
@@ -575,12 +645,30 @@ const BaseballAICoach = () => {
 
         {activeTab === 'defense' && (
           <div className="space-y-4">
-            <div className="flex justify-between items-center">
+            <div className="flex justify-between items-center flex-wrap gap-2">
               <h2 className="text-2xl font-bold text-gray-800">守備シフト</h2>
-              <button onClick={handleAutoPosition} disabled={loading || players.length < 9} className="bg-green-500 text-white px-4 py-2 rounded-lg hover:bg-green-600 disabled:opacity-50">
-                {loading ? '配置中...' : 'AI自動配置'}
-              </button>
+              <div className="flex gap-2 flex-wrap">
+                <button onClick={handleSuggestDefense} disabled={players.length < 9} className="bg-green-500 text-white px-4 py-2 rounded-lg hover:bg-green-600 disabled:opacity-50 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4" />
+                  AI提案（キー不要）
+                </button>
+                <button onClick={handleAutoPosition} disabled={loading || players.length < 9} className="bg-white text-gray-700 border border-gray-300 px-4 py-2 rounded-lg hover:bg-gray-50 disabled:opacity-50">
+                  {loading ? '配置中...' : 'AI自動配置（OpenAI）'}
+                </button>
+              </div>
             </div>
+
+            {shiftSuggestion && (
+              <div className="bg-white rounded-lg p-4 shadow-sm border border-green-200">
+                <h3 className="font-bold text-gray-800 mb-2">AI提案の内訳（ルールベース）</h3>
+                <ul className="space-y-1 text-sm text-gray-700">
+                  {shiftSuggestion.map(r => (
+                    <li key={r.pos}><span className="font-bold">{r.pos}：{r.player.name}</span> — {r.reason}</li>
+                  ))}
+                </ul>
+                <p className="text-xs text-gray-500 mt-2">登録した能力値・本職・利き腕から計算した提案です。相手打者や試合状況に合わせて、ドラッグで最終調整してください。</p>
+              </div>
+            )}
 
             <div className="grid lg:grid-cols-3 gap-4">
               <div className="lg:col-span-2 bg-green-600 rounded-lg p-4" style={{aspectRatio: '1/1'}}>
@@ -732,4 +820,4 @@ const BaseballAICoach = () => {
   );
 };
 
-export default BaseballAICoach;
+ReactDOM.createRoot(document.getElementById('root')).render(<BaseballAICoach />);
