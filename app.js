@@ -118,8 +118,76 @@ const parseImportData = (data) => {
   return { players: [], games: [] };
 };
 
+// --- Firebase連携の純粋関数（Phase 1/2） ---
+// 設定がプレースホルダ（YOUR_...）のままなら「未設定」として扱い、ローカルモードで動かす
+const isFirebaseConfigured = (cfg) => !!cfg
+  && typeof cfg.apiKey === 'string' && cfg.apiKey.length > 0 && cfg.apiKey.indexOf('YOUR_') !== 0
+  && typeof cfg.projectId === 'string' && cfg.projectId.length > 0 && cfg.projectId.indexOf('YOUR_') !== 0;
+
+const slugifyTeamName = (name) => {
+  const base = String(name || '').toLowerCase().trim()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
+  if (base) return base;
+  // 日本語のみの名前など英数字に変換できない場合は、名前から決定的に生成する
+  const s = String(name || 'team');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
+  return 'team-' + Math.abs(h).toString(36);
+};
+
+const INVITE_CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const generateInviteCode = (rng) => {
+  const rand = typeof rng === 'function' ? rng : Math.random;
+  let code = '';
+  for (let i = 0; i < 8; i++) code += INVITE_CODE_CHARS[Math.floor(rand() * INVITE_CODE_CHARS.length) % INVITE_CODE_CHARS.length];
+  return code;
+};
+
+const normalizePlayerData = (pl) => ({
+  ...pl,
+  subPositions: Array.isArray(pl && pl.subPositions) ? pl.subPositions.filter(sp => sp !== pl.position) : [],
+  status: ['参加', '欠席', '未定'].includes(pl && pl.status) ? pl.status : (pl && pl.available === false ? '欠席' : '参加')
+});
+
+// ローカルデータ→クラウド移行用の整形（IDを補い、形式を正規化する）
+const buildMigrationPayload = (players, games) => ({
+  players: (players || []).filter(pl => pl && pl.name).map((pl, i) => normalizePlayerData({ ...pl, id: pl.id || (Date.now() + i) })),
+  games: (games || []).filter(g => g && typeof g === 'object').map((g, i) => normalizeGame({ ...g, id: g.id ? g.id : (Date.now() + i) }))
+});
+
+const buildTeamDoc = (name, ownerUid, inviteCode) => ({
+  name: name,
+  slug: slugifyTeamName(name),
+  inviteCode: inviteCode,
+  ownerUid: ownerUid,
+  plan: 'free'
+});
+
+const getFirebaseConfig = () => (typeof window !== 'undefined' && window.FIREBASE_CONFIG) ? window.FIREBASE_CONFIG : null;
+
+// Firebase SDK が実際に使える状態か（未設定・CDN未読込なら false → ローカルモード）
+const isFirebaseSdkReady = () => {
+  try {
+    return isFirebaseConfigured(getFirebaseConfig())
+      && typeof window !== 'undefined' && !!window.firebase
+      && typeof window.firebase.initializeApp === 'function'
+      && typeof window.firebase.auth === 'function'
+      && typeof window.firebase.firestore === 'function';
+  } catch (e) { return false; }
+};
+
+// Firestore のドキュメントID（文字列）をアプリ内のID（数値なら数値）へ戻す
+const toAppId = (id) => (/^\d+$/.test(String(id)) ? Number(id) : id);
+
+// キー順に依存しない比較用文字列化（クラウド同期の二重書き込み防止）
+const stableStringify = (v) => {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(stableStringify).join(',') + ']';
+  return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stableStringify(v[k])).join(',') + '}';
+};
+
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify };
 }
 
 const BaseballAICoach = () => {
@@ -131,7 +199,6 @@ const BaseballAICoach = () => {
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [apiKey, setApiKey] = useState('');
   const [showSettings, setShowSettings] = useState(false);
   const [activeTab, setActiveTab] = useState('chat');
   const messagesEndRef = useRef(null);
@@ -174,6 +241,30 @@ const BaseballAICoach = () => {
   const [gameForm, setGameForm] = useState(() => ({ date: new Date().toISOString().slice(0, 10), opponent: '', ourScore: '', oppScore: '', memo: '' }));
   const [expandedGameId, setExpandedGameId] = useState(null);
   const [resultForm, setResultForm] = useState({ playerId: '', ab: '', h: '', doubles: '', triples: '', hr: '', rbi: '', bb: '', sb: '', ip: '', er: '', so: '' });
+  // --- Firebase連携（Phase 1/2）の state ---
+  const [fbEnabled] = useState(() => isFirebaseSdkReady());
+  const [fbUser, setFbUser] = useState(null);
+  const [fbTeams, setFbTeams] = useState([]);
+  const [currentTeamId, setCurrentTeamId] = useState(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authMode, setAuthMode] = useState('login');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [showTeamModal, setShowTeamModal] = useState(false);
+  const [teamFormName, setTeamFormName] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [teamError, setTeamError] = useState('');
+  const fbDbRef = useRef(null);
+  const fbAuthRef = useRef(null);
+  const storageModeRef = useRef('local');
+  const cloudReadyRef = useRef(false);
+  const cloudJsonRef = useRef({ players: '', games: '', settings: '' });
+  const aiAvailable = fbEnabled && !!fbUser && !!currentTeamId;
+  const currentTeam = fbTeams.find(tm => tm.id === currentTeamId) || null;
+  const AI_NOT_CONFIGURED_MESSAGE = 'AI機能は未設定です（管理者の設定待ちです）。守備シフト・打順の提案、試合記録など、キー不要の機能はそのまま使えます。';
+
   const [draggingKey, setDraggingKey] = useState(null);
   const [dragOverKey, setDragOverKey] = useState(null);
   const dragInfoRef = useRef(null);
@@ -199,11 +290,7 @@ const BaseballAICoach = () => {
     '役割特化型'
   ];
 
-  const normalizePlayer = (pl) => ({
-    ...pl,
-    subPositions: Array.isArray(pl.subPositions) ? pl.subPositions.filter(sp => sp !== pl.position) : [],
-    status: ['参加', '欠席', '未定'].includes(pl.status) ? pl.status : (pl.available === false ? '欠席' : '参加')
-  });
+  const normalizePlayer = (pl) => normalizePlayerData(pl);
   const eligiblePlayers = players.filter(pl => (pl.status || '参加') === '参加');
   const statsByPlayer = computePlayerStats(games);
   const opponentStats = computeOpponentStats(games);
@@ -215,10 +302,12 @@ const BaseballAICoach = () => {
   };
 
   useEffect(() => {
+    if (storageModeRef.current === 'cloud') { saveSettingsToCloud(); return; }
     try { localStorage.setItem('baseball_team_mode', teamMode); } catch (e) {}
   }, [teamMode]);
 
   useEffect(() => {
+    if (storageModeRef.current === 'cloud') { saveSettingsToCloud(); return; }
     try { localStorage.setItem('baseball_use_dh', useDH ? '1' : '0'); } catch (e) {}
   }, [useDH]);
 
@@ -241,14 +330,277 @@ const BaseballAICoach = () => {
 
   useEffect(() => {
     if (!gamesLoadedRef.current) return;
+    if (storageModeRef.current === 'cloud') { syncGamesToCloud(); return; }
     try { localStorage.setItem('baseball_games', JSON.stringify(games)); } catch (e) {}
   }, [games]);
 
   useEffect(() => {
+    if (storageModeRef.current === 'cloud') { syncPlayersToCloud(); return; }
     if (players.length > 0) {
       localStorage.setItem('baseball_players', JSON.stringify(players));
     }
   }, [players]);
+
+  // ===== Firebase連携（Phase 1: 認証・チーム・クラウド保存 / Phase 2: AI中継） =====
+  const loadUserTeams = async (user) => {
+    const db = fbDbRef.current;
+    if (!db || !user) { setFbTeams([]); return []; }
+    const userRef = db.collection('users').doc(user.uid);
+    const userSnap = await userRef.get();
+    if (!userSnap.exists) await userRef.set({ email: user.email || '', teams: [] });
+    const teamIds = userSnap.exists && Array.isArray(userSnap.data().teams) ? userSnap.data().teams : [];
+    const list = [];
+    for (const tid of teamIds) {
+      const tSnap = await db.collection('teams').doc(tid).get();
+      if (!tSnap.exists) continue;
+      let role = 'member';
+      try {
+        const mSnap = await db.collection('teams').doc(tid).collection('members').doc(user.uid).get();
+        if (mSnap.exists && mSnap.data().role) role = mSnap.data().role;
+      } catch (e) {}
+      list.push({ id: tid, ...tSnap.data(), role });
+    }
+    setFbTeams(list);
+    return list;
+  };
+
+  // Firebase 初期化とログイン状態の監視
+  useEffect(() => {
+    if (!fbEnabled) return;
+    let db = null;
+    let auth = null;
+    try {
+      if (!(window.firebase.apps && window.firebase.apps.length)) window.firebase.initializeApp(getFirebaseConfig());
+      auth = window.firebase.auth();
+      db = window.firebase.firestore();
+      fbAuthRef.current = auth;
+      fbDbRef.current = db;
+    } catch (e) { console.error('Firebaseの初期化に失敗しました', e); return; }
+    const unsub = auth.onAuthStateChanged(async (user) => {
+      setFbUser(user || null);
+      if (!user) { setFbTeams([]); setCurrentTeamId(null); return; }
+      try {
+        const list = await loadUserTeams(user);
+        let last = null;
+        try { last = localStorage.getItem('baseball_current_team'); } catch (e) {}
+        if (list.length) setCurrentTeamId(last && list.some(tm => tm.id === last) ? last : list[0].id);
+      } catch (e) { console.error('チーム情報の取得に失敗しました', e); }
+    });
+    return () => { try { unsub(); } catch (e) {} };
+  }, [fbEnabled]);
+
+  useEffect(() => {
+    try { if (currentTeamId) localStorage.setItem('baseball_current_team', currentTeamId); } catch (e) {}
+  }, [currentTeamId]);
+
+  const reloadLocalData = () => {
+    try {
+      const saved = localStorage.getItem('baseball_players');
+      const loadedPlayers = saved ? JSON.parse(saved).map(normalizePlayerData) : [];
+      setPlayers(loadedPlayers);
+      setBenchPlayers(loadedPlayers);
+    } catch (e) {}
+    try {
+      const savedGames = localStorage.getItem('baseball_games');
+      setGames(savedGames ? JSON.parse(savedGames).map(normalizeGame) : []);
+    } catch (e) {}
+    try {
+      setTeamMode(localStorage.getItem('baseball_team_mode') || '本気');
+      setUseDH(localStorage.getItem('baseball_use_dh') === '1');
+    } catch (e) {}
+    setFieldPositions({});
+    setShiftSuggestion(null);
+    setLineup(null);
+    setDhPlayer(null);
+    setRotationPlan(null);
+  };
+
+  // チーム選択中は Firestore を購読してクラウドモードにする。未選択・ログアウト時はローカルへ戻す
+  useEffect(() => {
+    const wasCloud = storageModeRef.current === 'cloud';
+    if (!fbEnabled || !fbUser || !currentTeamId || !fbDbRef.current) {
+      storageModeRef.current = 'local';
+      cloudReadyRef.current = false;
+      if (wasCloud) reloadLocalData();
+      return;
+    }
+    storageModeRef.current = 'cloud';
+    cloudReadyRef.current = false;
+    cloudJsonRef.current = { players: '', games: '', settings: '' };
+    const db = fbDbRef.current;
+    const teamRef = db.collection('teams').doc(currentTeamId);
+    const unsubs = [];
+    unsubs.push(teamRef.collection('players').onSnapshot(snap => {
+      const list = [];
+      snap.forEach(d => list.push(normalizePlayerData({ ...d.data(), id: toAppId(d.id) })));
+      cloudJsonRef.current.players = stableStringify(list);
+      setPlayers(list);
+      setBenchPlayers(list);
+      cloudReadyRef.current = true;
+    }, err => console.error('選手データの取得に失敗しました', err)));
+    unsubs.push(teamRef.collection('games').onSnapshot(snap => {
+      const list = [];
+      snap.forEach(d => list.push(normalizeGame({ ...d.data(), id: toAppId(d.id) })));
+      cloudJsonRef.current.games = stableStringify(list);
+      setGames(list);
+    }, err => console.error('試合データの取得に失敗しました', err)));
+    unsubs.push(teamRef.collection('settings').doc('app').onSnapshot(doc => {
+      if (!doc.exists) return;
+      const d = doc.data() || {};
+      const next = { teamMode: d.teamMode === '草野球' ? '草野球' : '本気', useDH: !!d.useDH };
+      cloudJsonRef.current.settings = stableStringify(next);
+      setTeamMode(next.teamMode);
+      setUseDH(next.useDH);
+    }, err => console.error('設定の取得に失敗しました', err)));
+    return () => { unsubs.forEach(u => { try { u(); } catch (e) {} }); };
+  }, [fbEnabled, fbUser, currentTeamId]);
+
+  const syncCollectionToCloud = async (teamId, colName, items) => {
+    const db = fbDbRef.current;
+    if (!db || !teamId) return;
+    try {
+      const colRef = db.collection('teams').doc(teamId).collection(colName);
+      const snap = await colRef.get();
+      const batch = db.batch();
+      const ids = new Set(items.map(it => String(it.id)));
+      snap.forEach(d => { if (!ids.has(d.id)) batch.delete(d.ref); });
+      items.forEach(it => batch.set(colRef.doc(String(it.id)), JSON.parse(JSON.stringify(it))));
+      await batch.commit();
+    } catch (e) { console.error('クラウド保存に失敗しました', e); }
+  };
+
+  const syncPlayersToCloud = () => {
+    if (!cloudReadyRef.current || !currentTeamId) return;
+    const json = stableStringify(players);
+    if (cloudJsonRef.current.players === json) return;
+    cloudJsonRef.current.players = json;
+    syncCollectionToCloud(currentTeamId, 'players', players);
+  };
+
+  const syncGamesToCloud = () => {
+    if (!cloudReadyRef.current || !currentTeamId) return;
+    const json = stableStringify(games);
+    if (cloudJsonRef.current.games === json) return;
+    cloudJsonRef.current.games = json;
+    syncCollectionToCloud(currentTeamId, 'games', games);
+  };
+
+  const saveSettingsToCloud = () => {
+    if (!cloudReadyRef.current || !currentTeamId || !fbDbRef.current) return;
+    const data = { teamMode, useDH };
+    const json = stableStringify(data);
+    if (cloudJsonRef.current.settings === json) return;
+    cloudJsonRef.current.settings = json;
+    fbDbRef.current.collection('teams').doc(currentTeamId).collection('settings').doc('app')
+      .set(data, { merge: true }).catch(e => console.error('設定の保存に失敗しました', e));
+  };
+
+  const authErrorMessage = (e) => {
+    switch (e && e.code) {
+      case 'auth/invalid-email': return 'メールアドレスの形式が正しくありません';
+      case 'auth/user-not-found': case 'auth/wrong-password': case 'auth/invalid-credential': return 'メールアドレスまたはパスワードが違います';
+      case 'auth/email-already-in-use': return 'このメールアドレスはすでに登録されています';
+      case 'auth/weak-password': return 'パスワードは6文字以上にしてください';
+      default: return 'エラーが発生しました：' + (e && e.message ? e.message : String(e));
+    }
+  };
+
+  const handleAuthSubmit = async () => {
+    const auth = fbAuthRef.current;
+    if (!auth) return;
+    if (!authEmail.trim() || !authPassword) { setAuthError('メールアドレスとパスワードを入力してください'); return; }
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      if (authMode === 'register') {
+        const cred = await auth.createUserWithEmailAndPassword(authEmail.trim(), authPassword);
+        try { await fbDbRef.current.collection('users').doc(cred.user.uid).set({ email: authEmail.trim(), teams: [] }); } catch (e) {}
+      } else {
+        await auth.signInWithEmailAndPassword(authEmail.trim(), authPassword);
+      }
+      setShowAuthModal(false);
+      setAuthPassword('');
+    } catch (e) {
+      setAuthError(authErrorMessage(e));
+    } finally { setAuthBusy(false); }
+  };
+
+  const handleLogout = async () => {
+    try { if (fbAuthRef.current) await fbAuthRef.current.signOut(); } catch (e) {}
+    setShowTeamModal(false);
+  };
+
+  const handleCreateTeam = async () => {
+    const db = fbDbRef.current;
+    const user = fbUser;
+    if (!db || !user) return;
+    const name = teamFormName.trim();
+    if (!name) { setTeamError('チーム名を入力してください'); return; }
+    setTeamError('');
+    try {
+      const code = generateInviteCode();
+      const teamRef = await db.collection('teams').add(buildTeamDoc(name, user.uid, code));
+      await teamRef.collection('members').doc(user.uid).set({ role: 'owner', joinedAt: Date.now() });
+      await db.collection('inviteCodes').doc(code).set({ teamId: teamRef.id });
+      await db.collection('users').doc(user.uid).update({ teams: window.firebase.firestore.FieldValue.arrayUnion(teamRef.id) });
+      await loadUserTeams(user);
+      setCurrentTeamId(teamRef.id);
+      setTeamFormName('');
+    } catch (e) { setTeamError('チームの作成に失敗しました：' + (e.message || e)); }
+  };
+
+  const handleJoinTeam = async () => {
+    const db = fbDbRef.current;
+    const user = fbUser;
+    if (!db || !user) return;
+    const code = joinCode.trim().toUpperCase();
+    if (!code) { setTeamError('招待コードを入力してください'); return; }
+    setTeamError('');
+    try {
+      const codeSnap = await db.collection('inviteCodes').doc(code).get();
+      if (!codeSnap.exists) { setTeamError('招待コードが見つかりませんでした'); return; }
+      const teamId = codeSnap.data().teamId;
+      await db.collection('teams').doc(teamId).collection('members').doc(user.uid).set({ role: 'member', joinedAt: Date.now() }, { merge: true });
+      await db.collection('users').doc(user.uid).update({ teams: window.firebase.firestore.FieldValue.arrayUnion(teamId) });
+      await loadUserTeams(user);
+      setCurrentTeamId(teamId);
+      setJoinCode('');
+    } catch (e) { setTeamError('参加に失敗しました：' + (e.message || e)); }
+  };
+
+  const handleRegenerateInvite = async () => {
+    const db = fbDbRef.current;
+    if (!db || !currentTeam || currentTeam.role !== 'owner') return;
+    try {
+      const newCode = generateInviteCode();
+      if (currentTeam.inviteCode) { try { await db.collection('inviteCodes').doc(currentTeam.inviteCode).delete(); } catch (e) {} }
+      await db.collection('inviteCodes').doc(newCode).set({ teamId: currentTeam.id });
+      await db.collection('teams').doc(currentTeam.id).update({ inviteCode: newCode });
+      setFbTeams(prev => prev.map(tm => tm.id === currentTeam.id ? { ...tm, inviteCode: newCode } : tm));
+    } catch (e) { setTeamError('招待コードの再発行に失敗しました：' + (e.message || e)); }
+  };
+
+  const handleMigrateToCloud = async () => {
+    if (!currentTeamId || !currentTeam) return;
+    let localPlayers = [];
+    let localGames = [];
+    try { localPlayers = JSON.parse(localStorage.getItem('baseball_players') || '[]'); } catch (e) {}
+    try { localGames = JSON.parse(localStorage.getItem('baseball_games') || '[]'); } catch (e) {}
+    const payload = buildMigrationPayload(localPlayers, localGames);
+    if (!payload.players.length && !payload.games.length) { alert('この端末に移行できるデータがありません'); return; }
+    if (!window.confirm('この端末のデータ（選手' + payload.players.length + '人・試合' + payload.games.length + '件）をチーム「' + currentTeam.name + '」にアップロードします。同じIDのデータは上書きされます。よろしいですか？')) return;
+    await syncCollectionToCloud(currentTeamId, 'players', payload.players);
+    await syncCollectionToCloud(currentTeamId, 'games', payload.games);
+    alert('アップロードが完了しました');
+  };
+
+  // Phase 2: AIは Cloud Functions 経由で呼ぶ（APIキーはサーバー側だけに置く）
+  const callAiFunction = async (name, payload) => {
+    if (!aiAvailable) throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+    if (!window.firebase || typeof window.firebase.functions !== 'function') throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+    const result = await window.firebase.functions().httpsCallable(name)({ teamId: currentTeamId, ...payload });
+    return result.data || {};
+  };
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -260,57 +612,27 @@ const BaseballAICoach = () => {
 
   const sendMessage = async () => {
     if (!input.trim() || loading) return;
-    
-    if (!apiKey) {
-      alert('設定からOpenAI APIキーを入力してください');
-      setShowSettings(true);
+
+    const userMessage = { role: 'user', content: input };
+    if (!aiAvailable) {
+      // AI未設定（未ログイン・Firebase未設定・Functions未デプロイ等）でもアプリは壊さず案内だけ出す
+      setMessages(prev => [...prev, userMessage, { role: 'assistant', content: AI_NOT_CONFIGURED_MESSAGE }]);
+      setInput('');
       return;
     }
 
-    const userMessage = { role: 'user', content: input };
     setMessages(prev => [...prev, userMessage]);
     setInput('');
     setLoading(true);
 
     try {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-4',
-          messages: [
-            {
-              role: 'system',
-              content: 'あなたは経験豊富な野球の監督・コーチです。練習メニューの提案、戦略立案、守備シフトの最適化など、チーム強化のための具体的なアドバイスを提供してください。'
-            },
-            ...messages,
-            userMessage
-          ],
-          max_tokens: 1000
-        })
-      });
-
-      const data = await response.json();
-      
-      if (data.error) {
-        throw new Error(data.error.message);
-      }
-
-      const assistantMessage = {
-        role: 'assistant',
-        content: data.choices[0].message.content
-      };
-      
-      setMessages(prev => [...prev, assistantMessage]);
+      const history = [...messages, userMessage].map(m => ({ role: m.role, content: m.content }));
+      const data = await callAiFunction('aiChat', { messages: history });
+      setMessages(prev => [...prev, { role: 'assistant', content: data.content || '（応答が空でした）' }]);
     } catch (error) {
       console.error('Error:', error);
-      setMessages(prev => [...prev, {
-        role: 'assistant',
-        content: `エラーが発生しました: ${error.message}`
-      }]);
+      const msg = error && error.message && error.message.includes('AI未設定') ? AI_NOT_CONFIGURED_MESSAGE : `エラーが発生しました: ${error.message || error}`;
+      setMessages(prev => [...prev, { role: 'assistant', content: msg }]);
     } finally {
       setLoading(false);
     }
@@ -648,9 +970,8 @@ const BaseballAICoach = () => {
   };
 
   const handleAutoPosition = async () => {
-    if (!apiKey) {
-      alert('設定からOpenAI APIキーを入力してください');
-      setShowSettings(true);
+    if (!aiAvailable) {
+      alert(AI_NOT_CONFIGURED_MESSAGE);
       return;
     }
 
@@ -663,30 +984,8 @@ const BaseballAICoach = () => {
     setLoading(true);
 
     try {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-4',
-          messages: [
-            {
-              role: 'system',
-              content: '選手の能力を分析し、最適な守備位置を提案してください。JSONフォーマットで回答してください。'
-            },
-            {
-              role: 'user',
-              content: `選手リスト:\n${availPlayers.map((p, i) => `${i}: ${p.name} - ${p.position}, 守備:${p.defense}, 肩:${p.arm}, 俊敏性:${p.speed}`).join('\n')}\n\nJSON形式で回答: {"P": 0, "C": 1, "1B": 2, "2B": 3, "3B": 4, "SS": 5, "LF": 6, "CF": 7, "RF": 8}`
-            }
-          ],
-          max_tokens: 500
-        })
-      });
-
-      const data = await response.json();
-      const content = data.choices[0].message.content;
+      const data = await callAiFunction('aiAutoLineup', { players: availPlayers.map(p => ({ name: p.name, position: p.position, subPositions: p.subPositions || [], defense: p.defense, arm: p.arm, speed: p.speed })) });
+      const content = data.content || '';
       const jsonMatch = content.match(/\{[\s\S]*\}/);
       
       if (jsonMatch) {
@@ -706,7 +1005,7 @@ const BaseballAICoach = () => {
       }
     } catch (error) {
       console.error('Error:', error);
-      alert('自動配置に失敗しました');
+      alert(error && error.message && error.message.includes('AI未設定') ? AI_NOT_CONFIGURED_MESSAGE : '自動配置に失敗しました');
     } finally {
       setLoading(false);
     }
@@ -915,9 +1214,8 @@ const BaseballAICoach = () => {
   };
 
   const generateStrategy = async () => {
-    if (!apiKey) {
-      alert('設定からOpenAI APIキーを入力してください');
-      setShowSettings(true);
+    if (!aiAvailable) {
+      alert(AI_NOT_CONFIGURED_MESSAGE);
       return;
     }
 
@@ -929,37 +1227,18 @@ const BaseballAICoach = () => {
       .join('、') || 'なし';
 
     try {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-4',
-          messages: [
-            {
-              role: 'system',
-              content: `あなたは${strategyType}を専門とする野球の戦略コーチです。`
-            },
-            {
-              role: 'user',
-              content: `状況: ${situation.inning}回、${situation.outs}アウト、点差${situation.score_diff}、走者${runnersText}\n\n${strategyType}に基づく作戦（バント、盗塁、ヒットエンドランなど）を3つ提案してください。`
-            }
-          ],
-          max_tokens: 1000
-        })
+      const data = await callAiFunction('aiStrategy', {
+        strategyType,
+        situation: { inning: situation.inning, outs: situation.outs, scoreDiff: situation.score_diff, runnersText }
       });
-
-      const data = await response.json();
       setMessages([{
         role: 'assistant',
-        content: data.choices[0].message.content
+        content: data.content || '（応答が空でした）'
       }]);
       setActiveTab('chat');
     } catch (error) {
       console.error('Error:', error);
-      alert('戦略生成に失敗しました');
+      alert(error && error.message && error.message.includes('AI未設定') ? AI_NOT_CONFIGURED_MESSAGE : '戦略生成に失敗しました');
     } finally {
       setLoading(false);
     }
@@ -1003,12 +1282,28 @@ const BaseballAICoach = () => {
               <p className="text-xs text-gray-500">Baseball AI Assistant</p>
             </div>
           </div>
-          <button
-            onClick={() => setShowSettings(!showSettings)}
-            className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-          >
-            <Settings className="w-6 h-6 text-gray-600" />
-          </button>
+          <div className="flex items-center gap-2">
+            {!fbEnabled ? (
+              <span className="text-xs px-2 py-1 bg-gray-100 text-gray-500 rounded whitespace-nowrap">クラウド未設定（ローカルモード）</span>
+            ) : !fbUser ? (
+              <button onClick={() => { setAuthError(''); setAuthMode('login'); setShowAuthModal(true); }} className="px-3 py-2 bg-blue-500 text-white text-sm rounded-lg hover:bg-blue-600 whitespace-nowrap">ログイン</button>
+            ) : (
+              <>
+                {fbTeams.length > 0 && (
+                  <select value={currentTeamId || ''} onChange={(e) => setCurrentTeamId(e.target.value)} className="px-2 py-2 border border-gray-300 rounded-lg text-sm max-w-[10rem]">
+                    {fbTeams.map(tm => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+                  </select>
+                )}
+                <button onClick={() => { setTeamError(''); setShowTeamModal(true); }} className="px-3 py-2 bg-white border border-gray-300 text-gray-700 text-sm rounded-lg hover:bg-gray-50 whitespace-nowrap">チーム管理</button>
+              </>
+            )}
+            <button
+              onClick={() => setShowSettings(!showSettings)}
+              className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+            >
+              <Settings className="w-6 h-6 text-gray-600" />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -1023,18 +1318,116 @@ const BaseballAICoach = () => {
             </div>
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">OpenAI APIキー</label>
-                <input
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="sk-..."
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg"
-                />
+                <label className="block text-sm font-medium text-gray-700 mb-2">AI機能（AI相談・戦略分析・AI自動配置）</label>
+                {aiAvailable ? (
+                  <p className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">利用できます。AIはサーバー（Cloud Functions）経由で呼び出すため、APIキーの入力は不要です。</p>
+                ) : (
+                  <p className="text-sm text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">{AI_NOT_CONFIGURED_MESSAGE}</p>
+                )}
+                <p className="text-xs text-gray-500 mt-2">守備シフト・打順のルールベース提案は、AI設定がなくてもそのまま使えます。</p>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">データの保存先</label>
+                <p className="text-sm text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+                  {!fbEnabled ? 'クラウド未設定（ローカルモード）：データはこの端末にのみ保存されます'
+                    : !fbUser ? '未ログイン：データはこの端末にのみ保存されます。ログインするとチームで共有できます'
+                    : currentTeam ? 'クラウド保存中：チーム「' + currentTeam.name + '」と共有されています'
+                    : 'ログイン中：チームを選ぶとクラウド保存に切り替わります'}
+                </p>
               </div>
               <button onClick={() => setShowSettings(false)} className="w-full bg-blue-500 text-white py-2 rounded-lg hover:bg-blue-600">
-                保存
+                閉じる
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAuthModal && fbEnabled && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-xl font-bold text-gray-800">{authMode === 'register' ? '新規登録' : 'ログイン'}</h2>
+              <button onClick={() => setShowAuthModal(false)} className="p-2 hover:bg-gray-100 rounded-lg">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex gap-2 mb-4">
+              <button onClick={() => { setAuthMode('login'); setAuthError(''); }} className={`flex-1 py-2 rounded-lg font-bold ${authMode === 'login' ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>ログイン</button>
+              <button onClick={() => { setAuthMode('register'); setAuthError(''); }} className={`flex-1 py-2 rounded-lg font-bold ${authMode === 'register' ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>新規登録</button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">メールアドレス</label>
+                <input type="email" data-auth-field="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="example@mail.com" className="w-full px-4 py-2 border border-gray-300 rounded-lg" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">パスワード</label>
+                <input type="password" data-auth-field="password" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} placeholder="6文字以上" className="w-full px-4 py-2 border border-gray-300 rounded-lg" />
+              </div>
+              {authError && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{authError}</p>}
+              <button onClick={handleAuthSubmit} disabled={authBusy} className="w-full bg-blue-500 text-white py-2 rounded-lg hover:bg-blue-600 disabled:opacity-50">
+                {authBusy ? '処理中...' : (authMode === 'register' ? '登録する' : 'ログインする')}
+              </button>
+              <p className="text-xs text-gray-500">登録すると、チームを作って選手や試合のデータをクラウドに保存し、メンバーと共有できます。</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showTeamModal && fbEnabled && fbUser && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 my-8">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-xl font-bold text-gray-800">チーム管理</h2>
+              <button onClick={() => setShowTeamModal(false)} className="p-2 hover:bg-gray-100 rounded-lg">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm text-gray-600">ログイン中：{fbUser.email}</p>
+                <button onClick={handleLogout} className="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg whitespace-nowrap">ログアウト</button>
+              </div>
+
+              {currentTeam ? (
+                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 space-y-2">
+                  <p className="text-sm text-gray-800">現在のチーム：<span className="font-bold">{currentTeam.name}</span>（{currentTeam.role === 'owner' ? 'オーナー' : 'メンバー'}）</p>
+                  {currentTeam.role === 'owner' ? (
+                    <div>
+                      <p className="text-xs text-gray-600">招待コード（メンバーに伝えてください）</p>
+                      <div className="flex items-center gap-2 mt-1">
+                        <span className="font-mono font-bold text-lg tracking-widest bg-white border border-gray-300 rounded-lg px-3 py-1">{currentTeam.inviteCode || '----'}</span>
+                        <button onClick={handleRegenerateInvite} className="px-3 py-1.5 text-sm bg-white border border-gray-300 hover:bg-gray-50 rounded-lg">再発行</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-gray-500">招待コードの確認・再発行はオーナーのみ可能です。</p>
+                  )}
+                  <button onClick={handleMigrateToCloud} className="w-full mt-1 bg-white border border-blue-300 text-blue-700 py-2 rounded-lg hover:bg-blue-100 text-sm font-bold">この端末のデータをチームにアップロード</button>
+                  <p className="text-xs text-gray-500">端末に残っている選手・試合データを、現在のチームのクラウド保存へ取り込みます。</p>
+                </div>
+              ) : (
+                <p className="text-sm text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">まだチームに参加していません。下のどちらかでチームを使い始めてください。</p>
+              )}
+
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">チームを作成する</label>
+                <div className="flex gap-2">
+                  <input type="text" data-team-field="name" value={teamFormName} onChange={(e) => setTeamFormName(e.target.value)} placeholder="例：レッドファルコンズ" className="flex-1 px-3 py-2 border border-gray-300 rounded-lg" />
+                  <button onClick={handleCreateTeam} className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 whitespace-nowrap">作成</button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">招待コードで参加する</label>
+                <div className="flex gap-2">
+                  <input type="text" data-team-field="joinCode" value={joinCode} onChange={(e) => setJoinCode(e.target.value)} placeholder="8文字のコード" className="flex-1 px-3 py-2 border border-gray-300 rounded-lg" />
+                  <button onClick={handleJoinTeam} className="px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 whitespace-nowrap">参加</button>
+                </div>
+              </div>
+
+              {teamError && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{teamError}</p>}
             </div>
           </div>
         </div>
