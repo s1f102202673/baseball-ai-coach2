@@ -225,8 +225,33 @@ const readDhCount = () => {
   } catch (e) { return 0; }
 };
 
+// 打順・守備配置の共有用シリアライズ（純粋関数）：選手オブジェクトではなくIDだけを保存し、読み込み時に選手一覧と突き合わせる
+const serializeLineup = (lineup) => Array.isArray(lineup) && lineup.length
+  ? lineup.map(l => ({ order: l.order, playerId: l.player && l.player.id, reason: l.reason || '' })).filter(l => l.playerId !== undefined && l.playerId !== null)
+  : null;
+const deserializeLineup = (rows, players) => {
+  if (!Array.isArray(rows) || !rows.length || !Array.isArray(players)) return null;
+  const byId = {};
+  players.forEach(pl => { byId[String(pl.id)] = pl; });
+  const out = rows.map(r => { const pl = byId[String(r.playerId)]; return pl ? { order: r.order, player: pl, reason: r.reason || '' } : null; }).filter(Boolean);
+  return out.length ? out : null;
+};
+const serializeField = (fieldPositions) => {
+  const out = {};
+  Object.entries(fieldPositions || {}).forEach(([pos, pl]) => { if (pl && pl.id !== undefined && pl.id !== null) out[pos] = pl.id; });
+  return out;
+};
+const deserializeField = (map, players) => {
+  const out = {};
+  if (!map || typeof map !== 'object' || !Array.isArray(players)) return out;
+  const byId = {};
+  players.forEach(pl => { byId[String(pl.id)] = pl; });
+  Object.entries(map).forEach(([pos, id]) => { const pl = byId[String(id)]; if (pl) out[pos] = pl; });
+  return out;
+};
+
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField };
 }
 
 const BaseballAICoach = () => {
@@ -302,6 +327,10 @@ const BaseballAICoach = () => {
   const storageModeRef = useRef('local');
   const cloudReadyRef = useRef(false);
   const cloudJsonRef = useRef({ players: '', games: '', settings: '' });
+  const playersRef = useRef([]);
+  const sharedBoardRef = useRef(null); // クラウドから届いた打順・守備配置（生データ）。選手一覧が揃ってから反映する
+  const boardLoadedRef = useRef(false); // 打順・守備配置の読み込みが終わるまで保存しない（初回描画で保存済みデータを消さないため）
+  useEffect(() => { playersRef.current = players; }, [players]);
   const aiAvailable = fbEnabled && !!fbUser && !!currentTeamId;
   const currentTeam = fbTeams.find(tm => tm.id === currentTeamId) || null;
   const AI_NOT_CONFIGURED_MESSAGE = 'AI機能は未設定です（管理者の設定待ちです）。守備シフト・打順の提案、試合記録など、キー不要の機能はそのまま使えます。';
@@ -356,13 +385,43 @@ const BaseballAICoach = () => {
     try { localStorage.setItem('baseball_dh_count', String(dhCount)); localStorage.setItem('baseball_use_dh', dhCount > 0 ? '1' : '0'); } catch (e) {}
   }, [dhCount]);
 
+  // 打順・守備配置の保存：クラウドではチームの settings に載せて全員と共有、ローカルでは端末に保存（再読込でも残る）
+  useEffect(() => {
+    if (!boardLoadedRef.current) return;
+    if (storageModeRef.current === 'cloud') { saveSettingsToCloud(); return; }
+    try {
+      localStorage.setItem('baseball_lineup', JSON.stringify(serializeLineup(lineup)));
+      localStorage.setItem('baseball_field', JSON.stringify(serializeField(fieldPositions)));
+    } catch (e) {}
+  }, [lineup, fieldPositions, currentTeamId]);
+
+  // クラウドから届いた打順・守備配置を、選手一覧が揃ったタイミングで反映する
+  useEffect(() => {
+    if (storageModeRef.current !== 'cloud' || !sharedBoardRef.current || !players.length) return;
+    const l = deserializeLineup(sharedBoardRef.current.lineup, players);
+    const f = deserializeField(sharedBoardRef.current.field, players);
+    if (l && stableStringify(l) !== stableStringify(lineup)) setLineup(l);
+    if (stableStringify(f) !== stableStringify(fieldPositions)) {
+      setFieldPositions(f);
+      setBenchPlayers(players.filter(pl => !Object.values(f).some(fp => fp && fp.id === pl.id)));
+    }
+  }, [players]);
+
   useEffect(() => {
     const saved = localStorage.getItem('baseball_players');
     if (saved) {
       const loadedPlayers = JSON.parse(saved).map(normalizePlayer);
       setPlayers(loadedPlayers);
-      setBenchPlayers(loadedPlayers);
+      let f = {};
+      try { f = deserializeField(JSON.parse(localStorage.getItem('baseball_field') || 'null'), loadedPlayers); } catch (e) {}
+      setFieldPositions(f);
+      setBenchPlayers(loadedPlayers.filter(pl => !Object.values(f).some(fp => fp && fp.id === pl.id)));
+      try {
+        const l = deserializeLineup(JSON.parse(localStorage.getItem('baseball_lineup') || 'null'), loadedPlayers);
+        if (l) setLineup(l);
+      } catch (e) {}
     }
+    boardLoadedRef.current = true;
   }, []);
 
   useEffect(() => {
@@ -453,9 +512,19 @@ const BaseballAICoach = () => {
       setTeamMode(localStorage.getItem('baseball_team_mode') || '本気');
       setDhCount(readDhCount());
     } catch (e) {}
-    setFieldPositions({});
+    try {
+      const loadedPlayers = JSON.parse(localStorage.getItem('baseball_players') || '[]').map(normalizePlayerData);
+      const l = deserializeLineup(JSON.parse(localStorage.getItem('baseball_lineup') || 'null'), loadedPlayers);
+      const f = deserializeField(JSON.parse(localStorage.getItem('baseball_field') || 'null'), loadedPlayers);
+      setFieldPositions(f);
+      setBenchPlayers(loadedPlayers.filter(pl => !Object.values(f).some(fp => fp && fp.id === pl.id)));
+      setLineup(l);
+    } catch (e) {
+      setFieldPositions({});
+      setLineup(null);
+    }
+    boardLoadedRef.current = true;
     setShiftSuggestion(null);
-    setLineup(null);
     setDhAssignments([]);
     setRotationPlan(null);
   };
@@ -466,11 +535,13 @@ const BaseballAICoach = () => {
     if (!fbEnabled || !fbUser || !currentTeamId || !fbDbRef.current) {
       storageModeRef.current = 'local';
       cloudReadyRef.current = false;
+      sharedBoardRef.current = null;
       if (wasCloud) reloadLocalData();
       return;
     }
     storageModeRef.current = 'cloud';
     cloudReadyRef.current = false;
+    sharedBoardRef.current = null;
     cloudJsonRef.current = { players: '', games: '', settings: '' };
     const db = fbDbRef.current;
     const teamRef = db.collection('teams').doc(currentTeamId);
@@ -493,10 +564,18 @@ const BaseballAICoach = () => {
       if (!doc.exists) return;
       const d = doc.data() || {};
       const dc = (d.dhCount === 0 || d.dhCount === 1 || d.dhCount === 2) ? d.dhCount : (d.useDH ? 1 : 0);
-      const next = { teamMode: d.teamMode === '草野球' ? '草野球' : '本気', useDH: dc > 0, dhCount: dc };
+      const next = { teamMode: d.teamMode === '草野球' ? '草野球' : '本気', useDH: dc > 0, dhCount: dc, lineup: Array.isArray(d.lineup) ? d.lineup : null, field: (d.field && typeof d.field === 'object') ? d.field : {} };
       cloudJsonRef.current.settings = stableStringify(next);
       setTeamMode(next.teamMode);
       setDhCount(next.dhCount);
+      sharedBoardRef.current = { lineup: next.lineup, field: next.field };
+      if (playersRef.current.length) {
+        const l = deserializeLineup(next.lineup, playersRef.current);
+        const f = deserializeField(next.field, playersRef.current);
+        if (l) setLineup(l);
+        setFieldPositions(f);
+        setBenchPlayers(playersRef.current.filter(pl => !Object.values(f).some(fp => fp && fp.id === pl.id)));
+      }
     }, err => console.error('設定の取得に失敗しました', err)));
     return () => { unsubs.forEach(u => { try { u(); } catch (e) {} }); };
   }, [fbEnabled, fbUser, currentTeamId]);
@@ -533,7 +612,7 @@ const BaseballAICoach = () => {
 
   const saveSettingsToCloud = () => {
     if (!cloudReadyRef.current || !currentTeamId || !fbDbRef.current) return;
-    const data = { teamMode, useDH: dhCount > 0, dhCount };
+    const data = { teamMode, useDH: dhCount > 0, dhCount, lineup: serializeLineup(lineup), field: serializeField(fieldPositions) };
     const json = stableStringify(data);
     if (cloudJsonRef.current.settings === json) return;
     cloudJsonRef.current.settings = json;
@@ -1724,6 +1803,8 @@ const BaseballAICoach = () => {
                 </button>
               </div>
             </div>
+
+            <p className="text-xs text-gray-500">{fbUser && currentTeam ? 'チーム共有中：この打順・守備配置はチーム全員に表示されます。誰かが変えると全員の画面に反映されます（同時に編集した場合は後から保存した方が残ります）' : '打順・守備配置はこの端末に保存されます。ログインしてチームを選ぶと、メンバー全員と共有できます'}</p>
 
             {shiftSuggestion && (
               <div className="bg-white rounded-lg p-4 shadow-sm border border-green-200">
