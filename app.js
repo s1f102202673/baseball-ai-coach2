@@ -11,6 +11,7 @@ const BarChart3 = makeIcon(<><path d="M3 3v18h18" /><path d="M18 17V9" /><path d
 const Shield = makeIcon(<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />);
 const MessageSquare = makeIcon(<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />);
 const X = makeIcon(<><path d="M18 6 6 18" /><path d="m6 6 12 12" /></>);
+const Menu = makeIcon(<><path d="M4 6h16" /><path d="M4 12h16" /><path d="M4 18h16" /></>);
 const Plus = makeIcon(<><path d="M5 12h14" /><path d="M12 5v14" /></>);
 const Trash2 = makeIcon(<><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /><path d="M10 11v6" /><path d="M14 11v6" /></>);
 const Edit2 = makeIcon(<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />);
@@ -264,6 +265,7 @@ const BaseballAICoach = () => {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showNavMenu, setShowNavMenu] = useState(false);
   const [activeTab, setActiveTab] = useState('chat');
   const messagesEndRef = useRef(null);
 
@@ -1404,17 +1406,20 @@ const BaseballAICoach = () => {
       <header className="bg-white shadow-sm border-b border-gray-200">
         <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
+            <button onClick={() => setShowNavMenu(true)} className="p-2 -ml-2 hover:bg-gray-100 rounded-lg transition-colors" aria-label="メニューを開く">
+              <Menu className="w-6 h-6 text-gray-700" />
+            </button>
             <div className="w-10 h-10 rounded-full overflow-hidden border border-gray-200 bg-white flex-shrink-0">
               <img src={window.APP_ICON || 'icon.png'} alt="野球AIコーチ" className="w-full h-full object-cover" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-gray-800">野球AIコーチ</h1>
-              <p className="text-xs text-gray-500">Baseball AI Assistant</p>
+              <h1 className="text-xl font-bold text-gray-800 whitespace-nowrap">野球AIコーチ</h1>
+              <p className="text-xs text-gray-500 hidden sm:block">Baseball AI Assistant</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             {!fbEnabled ? (
-              <span className="text-xs px-2 py-1 bg-gray-100 text-gray-500 rounded whitespace-nowrap">クラウド未設定（ローカルモード）</span>
+              <span className="text-xs px-2 py-1 bg-gray-100 text-gray-500 rounded whitespace-nowrap hidden sm:inline-block">クラウド未設定（ローカルモード）</span>
             ) : !fbUser ? (
               <button onClick={() => { setAuthError(''); setAuthMode('login'); setShowAuthModal(true); }} className="px-3 py-2 bg-blue-500 text-white text-sm rounded-lg hover:bg-blue-600 whitespace-nowrap">ログイン</button>
             ) : (
@@ -1436,6 +1441,61 @@ const BaseballAICoach = () => {
           </div>
         </div>
       </header>
+
+      {showNavMenu && (
+        <div className="fixed inset-0 z-50">
+          <div className="absolute inset-0 bg-black bg-opacity-50" onClick={() => setShowNavMenu(false)} />
+          <div className="absolute left-0 top-0 bottom-0 bg-white w-72 max-w-[85vw] shadow-xl flex flex-col overflow-y-auto">
+            <div className="flex items-center justify-between p-4 border-b border-gray-200">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-full overflow-hidden border border-gray-200 bg-white flex-shrink-0">
+                  <img src={window.APP_ICON || 'icon.png'} alt="" className="w-full h-full object-cover" />
+                </div>
+                <span className="font-bold text-gray-800">野球AIコーチ</span>
+              </div>
+              <button onClick={() => setShowNavMenu(false)} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="メニューを閉じる">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <nav className="p-2 space-y-1">
+              {[
+                { id: 'chat', icon: MessageSquare, label: 'AI相談' },
+                { id: 'players', icon: Users, label: '選手管理' },
+                { id: 'defense', icon: Shield, label: '守備シフト' },
+                { id: 'games', icon: Trophy, label: '試合記録' },
+                { id: 'strategy', icon: BarChart3, label: '戦略分析' }
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  onClick={() => { setActiveTab(tab.id); setShowNavMenu(false); window.scrollTo(0, 0); }}
+                  className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg font-medium text-left ${activeTab === tab.id ? 'bg-blue-500 text-white' : 'text-gray-700 hover:bg-gray-100'}`}
+                >
+                  <tab.icon className="w-5 h-5" />
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+            <div className="border-t border-gray-200 p-2 space-y-1 mt-auto">
+              {fbEnabled && !fbUser && (
+                <button onClick={() => { setShowNavMenu(false); setAuthError(''); setAuthMode('login'); setShowAuthModal(true); }} className="w-full flex items-center gap-3 px-4 py-3 rounded-lg font-medium text-left text-gray-700 hover:bg-gray-100">
+                  <Users className="w-5 h-5" />
+                  ログイン／新規登録
+                </button>
+              )}
+              {fbEnabled && fbUser && (
+                <button onClick={() => { setShowNavMenu(false); setTeamError(''); setShowTeamModal(true); }} className="w-full flex items-center gap-3 px-4 py-3 rounded-lg font-medium text-left text-gray-700 hover:bg-gray-100">
+                  <Users className="w-5 h-5" />
+                  チーム管理{currentTeam ? '（' + currentTeam.name + '）' : ''}
+                </button>
+              )}
+              <button onClick={() => { setShowNavMenu(false); setShowSettings(true); }} className="w-full flex items-center gap-3 px-4 py-3 rounded-lg font-medium text-left text-gray-700 hover:bg-gray-100">
+                <Settings className="w-5 h-5" />
+                設定
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showSettings && (
         <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4 overflow-y-auto">
