@@ -4,6 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>野球AIコーチ</title>
+  <script src="icon-data.js"></script>
+  <script>
+    if (window.APP_ICON) {
+      var _fi = document.createElement('link'); _fi.rel = 'icon'; _fi.href = window.APP_ICON; document.head.appendChild(_fi);
+      var _ai = document.createElement('link'); _ai.rel = 'apple-touch-icon'; _ai.href = window.APP_ICON; document.head.appendChild(_ai);
+    }
+  </script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
