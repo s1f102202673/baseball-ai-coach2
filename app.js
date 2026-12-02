@@ -186,8 +186,47 @@ const stableStringify = (v) => {
   return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stableStringify(v[k])).join(',') + '}';
 };
 
+// DH割り当ての決定（純粋関数）：守備者9人とDH候補（守備につかない参加選手）から、DH人数分を決める
+// manual[i] = { playerId, targetId, extra }（いずれも未指定なら自動）
+// 自動のDH選手は打撃スコアの高い順、自動の対象（代わりに打つ守備者）は打撃スコアの低い順。extra=true のDHは「追加打者」で対象なし（全員が打つ）
+const computeDhAssignments = ({ fielders, candidates, dhCount, manual, scoreFn }) => {
+  const count = Math.max(0, Math.min(2, dhCount || 0));
+  if (!count || !Array.isArray(fielders) || fielders.length === 0) return [];
+  const score = typeof scoreFn === 'function' ? scoreFn : () => 0;
+  const sortedCandidates = [...(candidates || [])].sort((a, b) => score(b) - score(a));
+  const weakestFirst = [...fielders].sort((a, b) => score(a) - score(b));
+  const usedPlayers = new Set();
+  const usedTargets = new Set();
+  const result = [];
+  for (let i = 0; i < count; i++) {
+    const m = (manual && manual[i]) || {};
+    let player = null;
+    if (m.playerId) player = sortedCandidates.find(pl => String(pl.id) === String(m.playerId) && !usedPlayers.has(pl.id)) || null;
+    if (!player) player = sortedCandidates.find(pl => !usedPlayers.has(pl.id)) || null;
+    if (!player) break;
+    usedPlayers.add(player.id);
+    let target = null;
+    if (!m.extra) {
+      if (m.targetId) target = fielders.find(pl => String(pl.id) === String(m.targetId) && !usedTargets.has(pl.id)) || null;
+      if (!target) target = weakestFirst.find(pl => !usedTargets.has(pl.id)) || null;
+      if (target) usedTargets.add(target.id);
+    }
+    result.push({ player, target });
+  }
+  return result;
+};
+
+// 保存済みDH人数の読み取り（旧 baseball_use_dh からの移行つき）
+const readDhCount = () => {
+  try {
+    const v = localStorage.getItem('baseball_dh_count');
+    if (v !== null && v !== undefined) return Math.max(0, Math.min(2, parseInt(v, 10) || 0));
+    return localStorage.getItem('baseball_use_dh') === '1' ? 1 : 0;
+  } catch (e) { return 0; }
+};
+
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments };
 }
 
 const BaseballAICoach = () => {
@@ -229,9 +268,11 @@ const BaseballAICoach = () => {
   const [batterTendency, setBatterTendency] = useState('通常');
   const [defenseScene, setDefenseScene] = useState('通常');
   const [rotationPlan, setRotationPlan] = useState(null);
-  const [dhPlayer, setDhPlayer] = useState(null);
+  const [dhAssignments, setDhAssignments] = useState([]);
+  const [dhManual, setDhManual] = useState([]);
   const [teamMode, setTeamMode] = useState(() => { try { return localStorage.getItem('baseball_team_mode') || '本気'; } catch (e) { return '本気'; } });
-  const [useDH, setUseDH] = useState(() => { try { return localStorage.getItem('baseball_use_dh') === '1'; } catch (e) { return false; } });
+  const [dhCount, setDhCount] = useState(() => readDhCount());
+  const useDH = dhCount > 0;
   const importFileRef = useRef(null);
   const [benchPlayers, setBenchPlayers] = useState([]);
   const [draggedPlayer, setDraggedPlayer] = useState(null);
@@ -268,7 +309,6 @@ const BaseballAICoach = () => {
   const [draggingKey, setDraggingKey] = useState(null);
   const [dragOverKey, setDragOverKey] = useState(null);
   const dragInfoRef = useRef(null);
-  const longPressTimerRef = useRef(null);
   const suppressClickRef = useRef(false);
 
   const [strategyType, setStrategyType] = useState('機動力野球型');
@@ -292,6 +332,11 @@ const BaseballAICoach = () => {
 
   const normalizePlayer = (pl) => normalizePlayerData(pl);
   const eligiblePlayers = players.filter(pl => (pl.status || '参加') === '参加');
+  // DH手動指定（UI形式 {playerId, mode:'auto'|'extra'|'F:<選手ID>'}）→ 計算用 {playerId, targetId, extra}
+  const dhManualSpec = [0, 1].map(i => {
+    const m = dhManual[i] || {};
+    return { playerId: m.playerId || '', extra: m.mode === 'extra', targetId: (m.mode && m.mode.indexOf('F:') === 0) ? m.mode.slice(2) : '' };
+  });
   const statsByPlayer = computePlayerStats(games);
   const opponentStats = computeOpponentStats(games);
   const STATS_MIN_AB = 10;
@@ -308,8 +353,8 @@ const BaseballAICoach = () => {
 
   useEffect(() => {
     if (storageModeRef.current === 'cloud') { saveSettingsToCloud(); return; }
-    try { localStorage.setItem('baseball_use_dh', useDH ? '1' : '0'); } catch (e) {}
-  }, [useDH]);
+    try { localStorage.setItem('baseball_dh_count', String(dhCount)); localStorage.setItem('baseball_use_dh', dhCount > 0 ? '1' : '0'); } catch (e) {}
+  }, [dhCount]);
 
   useEffect(() => {
     const saved = localStorage.getItem('baseball_players');
@@ -406,12 +451,12 @@ const BaseballAICoach = () => {
     } catch (e) {}
     try {
       setTeamMode(localStorage.getItem('baseball_team_mode') || '本気');
-      setUseDH(localStorage.getItem('baseball_use_dh') === '1');
+      setDhCount(readDhCount());
     } catch (e) {}
     setFieldPositions({});
     setShiftSuggestion(null);
     setLineup(null);
-    setDhPlayer(null);
+    setDhAssignments([]);
     setRotationPlan(null);
   };
 
@@ -447,10 +492,11 @@ const BaseballAICoach = () => {
     unsubs.push(teamRef.collection('settings').doc('app').onSnapshot(doc => {
       if (!doc.exists) return;
       const d = doc.data() || {};
-      const next = { teamMode: d.teamMode === '草野球' ? '草野球' : '本気', useDH: !!d.useDH };
+      const dc = (d.dhCount === 0 || d.dhCount === 1 || d.dhCount === 2) ? d.dhCount : (d.useDH ? 1 : 0);
+      const next = { teamMode: d.teamMode === '草野球' ? '草野球' : '本気', useDH: dc > 0, dhCount: dc };
       cloudJsonRef.current.settings = stableStringify(next);
       setTeamMode(next.teamMode);
-      setUseDH(next.useDH);
+      setDhCount(next.dhCount);
     }, err => console.error('設定の取得に失敗しました', err)));
     return () => { unsubs.forEach(u => { try { u(); } catch (e) {} }); };
   }, [fbEnabled, fbUser, currentTeamId]);
@@ -487,7 +533,7 @@ const BaseballAICoach = () => {
 
   const saveSettingsToCloud = () => {
     if (!cloudReadyRef.current || !currentTeamId || !fbDbRef.current) return;
-    const data = { teamMode, useDH };
+    const data = { teamMode, useDH: dhCount > 0, dhCount };
     const json = stableStringify(data);
     if (cloudJsonRef.current.settings === json) return;
     cloudJsonRef.current.settings = json;
@@ -721,7 +767,7 @@ const BaseballAICoach = () => {
     setFieldPositions({});
     setShiftSuggestion(null);
     setRotationPlan(null);
-    setDhPlayer(null);
+    setDhAssignments([]);
     setLineup(null);
     setLineupText('');
   };
@@ -872,22 +918,20 @@ const BaseballAICoach = () => {
       fielders = [...eligiblePlayers].sort((a, b) => battingScoreWithStats(b, { contact: 0.4, power: 0.3, speed: 0.3 }) - battingScoreWithStats(a, { contact: 0.4, power: 0.3, speed: 0.3 })).slice(0, 9);
     }
     const fielderIds = new Set(fielders.map(pl => pl.id));
-    let dhUsed = null;
-    let battingNine = [...fielders];
-    if (useDH) {
-      const pitcherEntry = assignedEntries.find(([pos, pl]) => pos === 'P');
-      const pitcher = pitcherEntry ? pitcherEntry[1] : fielders.find(pl => pl.position === 'P');
-      const extrasPool = eligiblePlayers.filter(pl => !fielderIds.has(pl.id))
-        .sort((a, b) => battingScoreWithStats(b, { contact: 0.5, power: 0.5, speed: 0 }) - battingScoreWithStats(a, { contact: 0.5, power: 0.5, speed: 0 }));
-      if (pitcher && extrasPool.length > 0) {
-        dhUsed = extrasPool[0];
-        battingNine = fielders.filter(pl => pl.id !== pitcher.id).concat([dhUsed]);
-      }
-    }
-    setDhPlayer(dhUsed);
-    const battingIds = new Set(battingNine.map(pl => pl.id));
+    const dhScoreFn = (pl) => battingScoreWithStats(pl, { contact: 0.5, power: 0.5, speed: 0 });
+    const assignments = computeDhAssignments({
+      fielders,
+      candidates: eligiblePlayers.filter(pl => !fielderIds.has(pl.id)),
+      dhCount,
+      manual: dhManualSpec,
+      scoreFn: dhScoreFn
+    });
+    setDhAssignments(assignments);
+    const dhTargetIds = new Set(assignments.filter(a => a.target).map(a => a.target.id));
+    const battingCore = fielders.filter(pl => !dhTargetIds.has(pl.id)).concat(assignments.map(a => a.player));
+    const battingIds = new Set(battingCore.map(pl => pl.id));
     const extras = teamMode === '草野球' ? eligiblePlayers.filter(pl => !battingIds.has(pl.id) && !fielderIds.has(pl.id)) : [];
-    const pool = [...battingNine];
+    const pool = [...battingCore];
     const pick = (w) => {
       let best = null;
       let bs = -1;
@@ -904,22 +948,34 @@ const BaseballAICoach = () => {
       { order: '6番', w: { contact: 0.4, power: 0.35, speed: 0.25 }, why: (pl) => '総合力が高く、下位打線の起点にもなる6番' },
       { order: '7番', w: { contact: 0.4, power: 0.3, speed: 0.3 }, why: (pl) => '攻守のバランスを保つ7番' }
     ];
+    const totalSlots = battingCore.length;
     const result = slotDefs.map(d => { const pl = pick(d.w); return { order: d.order, player: pl, reason: d.why(pl) }; });
+    // 8番以降：最下位の1つ前は打力が最も低い選手、最後はつなぎ役、間は打力順（DH追加で10〜11人打順にも対応）
+    const rest = [...pool];
     let weakest = null;
     let ws = Infinity;
-    pool.forEach(pl => { const s = battingScoreWithStats(pl, { contact: 0.5, power: 0.5, speed: 0 }); if (s < ws) { ws = s; weakest = pl; } });
-    pool.splice(pool.indexOf(weakest), 1);
-    result.push({ order: '8番', player: weakest, reason: useDH ? '投手の代わりに打線の厚みを保つ8番' : '打力より守備負担の大きさを優先する8番' });
-    const last = pool[0];
-    result.push({ order: '9番', player: last, reason: 'ミート' + last.contact + '・俊敏性' + last.speed + 'で上位打線へつなぐ9番' });
-    if (dhUsed) {
+    rest.forEach(pl => { const s = battingScoreWithStats(pl, { contact: 0.5, power: 0.5, speed: 0 }); if (s < ws) { ws = s; weakest = pl; } });
+    rest.splice(rest.indexOf(weakest), 1);
+    let connector = null;
+    let cs = -1;
+    rest.forEach(pl => { const s = battingScoreWithStats(pl, { contact: 0.5, power: 0, speed: 0.5 }); if (s > cs) { cs = s; connector = pl; } });
+    rest.splice(rest.indexOf(connector), 1);
+    const middles = rest.sort((a, b) => battingScoreWithStats(b, { contact: 0.5, power: 0.5, speed: 0 }) - battingScoreWithStats(a, { contact: 0.5, power: 0.5, speed: 0 }));
+    middles.forEach(pl => result.push({ order: (result.length + 1) + '番', player: pl, reason: '攻守のバランスを保ちながら打線をつなぐ' + (result.length + 1) + '番' }));
+    result.push({ order: (totalSlots - 1) + '番', player: weakest, reason: dhTargetIds.size > 0 ? '守備を担い、DHと入れ替わりで打線の厚みを保つ' + (totalSlots - 1) + '番' : '打力より守備負担の大きさを優先する' + (totalSlots - 1) + '番' });
+    result.push({ order: totalSlots + '番', player: connector, reason: 'ミート' + connector.contact + '・俊敏性' + connector.speed + 'で上位打線へつなぐ' + totalSlots + '番' });
+    assignments.forEach(a => {
       result.forEach(r => {
-        if (r.player.id === dhUsed.id) r.reason += '。DHとして起用：守備にはつかず、打撃（長打' + dhUsed.power + '・ミート' + dhUsed.contact + '）に専念';
+        if (r.player.id === a.player.id) {
+          r.reason += a.target
+            ? '。DHとして起用：' + a.target.name + 'の代わりに打順に入り、打撃（長打' + a.player.power + '・ミート' + a.player.contact + '）に専念'
+            : '。DH（追加打者）として起用：守備にはつかず、打撃（長打' + a.player.power + '・ミート' + a.player.contact + '）に専念。全員が打順に入ります';
+        }
       });
-    }
+    });
     extras.sort((a, b) => battingScoreWithStats(b, { contact: 0.4, power: 0.3, speed: 0.3 }) - battingScoreWithStats(a, { contact: 0.4, power: 0.3, speed: 0.3 }));
     extras.forEach((pl, i) => {
-      result.push({ order: (10 + i) + '番', player: pl, reason: '全員出場のための打順。' + (4 + (i % 3)) + '回からの交代出場が目安' });
+      result.push({ order: (totalSlots + 1 + i) + '番', player: pl, reason: '全員出場のための打順。' + (4 + (i % 3)) + '回からの交代出場が目安' });
     });
     result.forEach(r => {
       const adj = statsAdjustmentFor(r.player);
@@ -932,18 +988,19 @@ const BaseballAICoach = () => {
   const buildLineupText = () => {
     const posOf = {};
     Object.entries(fieldPositions).forEach(([pos, pl]) => { if (pl) posOf[pl.id] = pos; });
-    if (dhPlayer) posOf[dhPlayer.id] = 'DH';
-    const lines = ['【スタメン表】野球AIコーチ', 'モード：' + teamMode + '／DH：' + (useDH ? 'あり' : 'なし'), '守備隊形：' + getFormation().name];
+    dhAssignments.forEach(a => { posOf[a.player.id] = 'DH'; });
+    const lines = ['【スタメン表】野球AIコーチ', 'モード：' + teamMode + '／DH：' + (dhCount > 0 ? dhCount + '人' : 'なし'), '守備隊形：' + getFormation().name];
     if (lineup && lineup.length >= 9) {
       lines.push('＜打順・守備＞');
       lineup.forEach(l => lines.push(l.order + ' （' + (posOf[l.player.id] || '交代') + '） ' + l.player.name));
     } else {
       lines.push('＜守備配置＞');
       ['P', 'C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF'].forEach(pos => { if (fieldPositions[pos]) lines.push(pos + ' ' + fieldPositions[pos].name); });
-      if (dhPlayer) lines.push('DH ' + dhPlayer.name);
     }
+    dhAssignments.forEach(a => lines.push('DH ' + a.player.name + (a.target ? '（' + a.target.name + 'の代わりに打つ）' : '（追加打者）')));
+    dhAssignments.filter(a => a.target).forEach(a => lines.push('守備専任 ' + a.target.name + (posOf[a.target.id] ? '（' + posOf[a.target.id] + '）' : '')));
     const assignedIds = new Set(Object.values(fieldPositions).filter(Boolean).map(pl => pl.id));
-    if (dhPlayer) assignedIds.add(dhPlayer.id);
+    dhAssignments.forEach(a => assignedIds.add(a.player.id));
     const bench = players.filter(pl => (pl.status || '参加') === '参加' && !assignedIds.has(pl.id));
     if (bench.length) lines.push('ベンチ：' + bench.map(pl => pl.name).join('、'));
     const absent = players.filter(pl => pl.status === '欠席');
@@ -1066,17 +1123,19 @@ const BaseballAICoach = () => {
     setFieldPositions(assignment);
     setBenchPlayers(players.filter(pl => !usedPlayers.has(pl.id)));
     setShiftSuggestion(reasons);
-    let dhCand = null;
-    if (useDH) {
-      const rest = eligiblePlayers.filter(pl => !usedPlayers.has(pl.id))
-        .sort((a, b) => battingScoreWithStats(b, { contact: 0.5, power: 0.5, speed: 0 }) - battingScoreWithStats(a, { contact: 0.5, power: 0.5, speed: 0 }));
-      dhCand = rest.length ? rest[0] : null;
-    }
-    setDhPlayer(dhCand);
+    const dhAssign = computeDhAssignments({
+      fielders: Object.values(assignment),
+      candidates: eligiblePlayers.filter(pl => !usedPlayers.has(pl.id)),
+      dhCount,
+      manual: dhManualSpec,
+      scoreFn: (pl) => battingScoreWithStats(pl, { contact: 0.5, power: 0.5, speed: 0 })
+    });
+    setDhAssignments(dhAssign);
     if (teamMode === '草野球') {
       const scoreMap = {};
       reasons.forEach(r => { scoreMap[r.pos] = r.score; });
-      const benchP = eligiblePlayers.filter(pl => !usedPlayers.has(pl.id) && !(dhCand && pl.id === dhCand.id));
+      const dhIds = new Set(dhAssign.map(a => a.player.id));
+      const benchP = eligiblePlayers.filter(pl => !usedPlayers.has(pl.id) && !dhIds.has(pl.id));
       const plan = benchP.map((bp, i) => {
         let targetPos = null;
         if (assignment[bp.position]) targetPos = bp.position;
@@ -1133,28 +1192,21 @@ const BaseballAICoach = () => {
     }
   };
 
-  // --- 長押しドラッグ＆ドロップ（Pointer Events／タッチ・マウス共通） ---
-  const beginPotentialDrag = (e, info) => {
+  // --- ドラッグ＆ドロップ（Pointer Events／タッチ優先：ハンドルや選手をつかんで動かし始めたら即ドラッグ開始） ---
+  const beginDrag = (e, info) => {
     try { if (e.currentTarget && e.currentTarget.setPointerCapture) e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
     dragInfoRef.current = { ...info, active: false, startX: e.clientX, startY: e.clientY };
-    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-    longPressTimerRef.current = setTimeout(() => {
-      if (dragInfoRef.current) {
-        dragInfoRef.current.active = true;
-        suppressClickRef.current = true;
-        setDraggingKey(info.key);
-      }
-    }, 350);
   };
 
   const trackDrag = (e) => {
     const info = dragInfoRef.current;
     if (!info) return;
     if (!info.active) {
-      // 長押し前に大きく動いたらスクロールとみなしてキャンセル
-      if (Math.abs(e.clientX - info.startX) > 10 || Math.abs(e.clientY - info.startY) > 10) {
-        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-        dragInfoRef.current = null;
+      // 5px以上動いたらドラッグ開始（タップとの誤判定を防ぐ最小限の遊び。長押しは不要）
+      if (Math.abs(e.clientX - info.startX) > 5 || Math.abs(e.clientY - info.startY) > 5) {
+        info.active = true;
+        suppressClickRef.current = true;
+        setDraggingKey(info.key);
       }
       return;
     }
@@ -1164,7 +1216,6 @@ const BaseballAICoach = () => {
   };
 
   const endDrag = (e) => {
-    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     const info = dragInfoRef.current;
     dragInfoRef.current = null;
     setDraggingKey(null);
@@ -1566,10 +1617,10 @@ const BaseballAICoach = () => {
           </div>
           <div className="flex items-center gap-2 flex-wrap mt-2">
             <span className="text-sm font-bold text-gray-700">DH設定</span>
-            {[false, true].map(v => (
-              <button key={String(v)} onClick={() => setUseDH(v)} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${useDH === v ? 'bg-indigo-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{v ? 'DHあり' : 'DHなし'}</button>
+            {[0, 1, 2].map(v => (
+              <button key={v} onClick={() => setDhCount(v)} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${dhCount === v ? 'bg-indigo-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{v === 0 ? 'DHなし' : 'DH' + v + '人'}</button>
             ))}
-            <span className="text-xs text-gray-500">{useDH ? '投手は打たず、打撃が強い選手をDHに指名します' : '投手も打順に入る従来型です'}</span>
+            <span className="text-xs text-gray-500">{dhCount === 0 ? '投手も打順に入る従来型です' : 'DHは投手以外も対象にでき、「追加打者」として全員が打つ形（DH2人なら11人で打順を回す）も選べます。対象の指定は守備シフトのDH欄で'}</span>
           </div>
         </div>
 
@@ -1686,10 +1737,46 @@ const BaseballAICoach = () => {
               </div>
             )}
 
-            {dhPlayer && (
+            {dhCount > 0 && (
               <div className="bg-white rounded-lg p-4 shadow-sm border border-indigo-200">
-                <h3 className="font-bold text-gray-800">DH（指名打者）</h3>
-                <p className="text-sm text-gray-700 mt-1"><span className="font-bold">{dhPlayer.name}</span> — 守備にはつかず、打撃に専念します（ベンチとは別枠です）</p>
+                <h3 className="font-bold text-gray-800">DH（指名打者）{dhCount}人</h3>
+                <p className="text-xs text-gray-500 mt-1">DHにする選手と、代わりに打つ守備者を指定できます。「追加（全員打つ）」を選ぶと守備者全員も打順に入り、DH{dhCount}人で合計{9 + dhCount}人の打順になります。未指定は自動（DHは打撃が強い順、対象は打撃が弱い守備者）です。</p>
+                <div className="space-y-3 mt-3">
+                  {[0, 1].slice(0, dhCount).map(i => {
+                    const m = dhManual[i] || { playerId: '', mode: 'auto' };
+                    const fielderList = ['P', 'C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF'].map(pos => fieldPositions[pos]).filter(Boolean);
+                    const fielderIds = new Set(fielderList.map(f => f.id));
+                    const candList = eligiblePlayers.filter(pl => !fielderIds.has(pl.id));
+                    const setM = (patch) => setDhManual(prev => { const next = [...prev]; next[i] = { ...(prev[i] || { playerId: '', mode: 'auto' }), ...patch }; return next; });
+                    return (
+                      <div key={i} className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 mb-1">DH{i + 1}の選手</label>
+                          <select value={m.playerId} onChange={(e) => setM({ playerId: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                            <option value="">自動（打撃が強い順）</option>
+                            {candList.map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-gray-600 mb-1">打つ形</label>
+                          <select value={m.mode} onChange={(e) => setM({ mode: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                            <option value="auto">自動（打撃が弱い守備者の代わり）</option>
+                            <option value="extra">追加（全員打つ）</option>
+                            {fielderList.map(f => <option key={f.id} value={'F:' + f.id}>{f.name}の代わり</option>)}
+                          </select>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {dhAssignments.length > 0 && (
+                  <ul className="mt-3 space-y-1 text-sm text-gray-700">
+                    {dhAssignments.map((a, i) => (
+                      <li key={i}><span className="font-bold">{a.player.name}</span> — {a.target ? a.target.name + 'の代わりに打順に入ります' : '追加打者として打順に入ります（守備者全員も打ちます）'}</li>
+                    ))}
+                  </ul>
+                )}
+                <p className="text-xs text-gray-500 mt-2">指定は「AI提案」か「打順を提案」を押したときに反映されます。</p>
               </div>
             )}
 
@@ -1737,7 +1824,7 @@ const BaseballAICoach = () => {
               </div>
             </div>
 
-            <p className="text-xs text-gray-500">フィールド上の選手は長押しドラッグで別の位置と入れ替え、ベンチの選手は長押しドラッグで配置できます（マウスでは従来のドラッグ＆ドロップも使えます。配置済みの選手をクリックすると外れます）。</p>
+            <p className="text-xs text-gray-500">フィールド上の選手は、円をつかんで動かすと別の位置と入れ替えできます。ベンチの選手は右端の「≡」をつかんで動かすと配置できます（マウスでは従来のドラッグ＆ドロップも使えます。配置済みの選手をタップすると外れます）。</p>
             <div className="grid lg:grid-cols-3 gap-4">
               <div className="lg:col-span-2 bg-green-600 rounded-lg p-4" style={{aspectRatio: '1/1'}}>
                 <svg viewBox="0 0 400 400" className="w-full h-full">
@@ -1748,11 +1835,11 @@ const BaseballAICoach = () => {
                   
                   {displayFieldData.map(position => (
                     <g key={position.pos} data-drop-key={'field-' + position.pos}
-                      onPointerDown={(e) => { const pl = fieldPositions[position.pos]; if (pl) beginPotentialDrag(e, { kind: 'field', pos: position.pos, player: pl, key: 'field-' + position.pos }); }}
+                      onPointerDown={(e) => { const pl = fieldPositions[position.pos]; if (pl) beginDrag(e, { kind: 'field', pos: position.pos, player: pl, key: 'field-' + position.pos }); }}
                       onPointerMove={trackDrag}
                       onPointerUp={endDrag}
                       onPointerCancel={endDrag}
-                      style={{ opacity: draggingKey === 'field-' + position.pos ? 0.55 : 1, touchAction: draggingKey === 'field-' + position.pos ? 'none' : 'auto' }}
+                      style={{ opacity: draggingKey === 'field-' + position.pos ? 0.55 : 1, touchAction: 'none' }}
                     >
                       <circle
                         cx={position.x}
@@ -1788,14 +1875,20 @@ const BaseballAICoach = () => {
                       key={player.id}
                       draggable
                       onDragStart={() => handleDragStart(player)}
-                      onPointerDown={(e) => beginPotentialDrag(e, { kind: 'bench', player, key: 'bench-' + player.id })}
-                      onPointerMove={trackDrag}
-                      onPointerUp={endDrag}
-                      onPointerCancel={endDrag}
-                      className={`bg-gray-50 p-3 rounded-lg cursor-move hover:bg-gray-100 border ${draggingKey === 'bench-' + player.id ? 'opacity-60 ring-2 ring-blue-400 shadow-lg' : 'border-gray-200'}`}
-                      style={{ touchAction: draggingKey === 'bench-' + player.id ? 'none' : 'auto' }}
+                      className={`bg-gray-50 p-3 rounded-lg hover:bg-gray-100 border ${draggingKey === 'bench-' + player.id ? 'opacity-60 ring-2 ring-blue-400 shadow-lg' : 'border-gray-200'}`}
                     >
-                      <div className="font-bold text-sm">{player.name}{dhPlayer && player.id === dhPlayer.id && <span className="ml-2 px-1.5 py-0.5 bg-indigo-100 text-indigo-700 text-xs rounded">DH</span>}{player.status === '欠席' && <span className="ml-2 px-1.5 py-0.5 bg-red-100 text-red-700 text-xs rounded">欠席</span>}{player.status === '未定' && <span className="ml-2 px-1.5 py-0.5 bg-yellow-100 text-yellow-700 text-xs rounded">未定</span>}</div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-bold text-sm">{player.name}{dhAssignments.some(a => a.player.id === player.id) && <span className="ml-2 px-1.5 py-0.5 bg-indigo-100 text-indigo-700 text-xs rounded">DH</span>}{player.status === '欠席' && <span className="ml-2 px-1.5 py-0.5 bg-red-100 text-red-700 text-xs rounded">欠席</span>}{player.status === '未定' && <span className="ml-2 px-1.5 py-0.5 bg-yellow-100 text-yellow-700 text-xs rounded">未定</span>}</div>
+                        <span
+                          onPointerDown={(e) => beginDrag(e, { kind: 'bench', player, key: 'bench-' + player.id })}
+                          onPointerMove={trackDrag}
+                          onPointerUp={endDrag}
+                          onPointerCancel={endDrag}
+                          className="px-3 py-2 -mr-1 -mt-1 text-gray-400 cursor-grab select-none text-lg leading-none"
+                          style={{ touchAction: 'none' }}
+                          aria-label="ドラッグして配置"
+                        >≡</span>
+                      </div>
                       <div className="text-xs text-gray-600">{player.position}{(player.subPositions || []).length > 0 && `（サブ:${player.subPositions.join('・')}）`} | {player.throwing}投{player.batting}打</div>
                       <div className="text-xs text-gray-500 mt-1">守備:{player.defense} 肩:{player.arm}</div>
                     </div>
@@ -1807,7 +1900,7 @@ const BaseballAICoach = () => {
 
             <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
               <div className="flex justify-between items-center flex-wrap gap-2">
-                <h3 className="font-bold text-gray-800">打順AI提案（キー不要{useDH ? '・DHあり' : ''}）</h3>
+                <h3 className="font-bold text-gray-800">打順AI提案（キー不要{dhCount > 0 ? '・DH' + dhCount + '人' : ''}）</h3>
                 <button onClick={handleSuggestLineup} className="bg-blue-500 text-white px-4 py-2 rounded-lg hover:bg-blue-600">打順を提案</button>
               </div>
               {lineup ? (
@@ -1816,19 +1909,22 @@ const BaseballAICoach = () => {
                   {lineup.map((l, idx) => (
                     <li key={l.player.id}
                       data-drop-key={'lineup-' + idx}
-                      onPointerDown={(e) => beginPotentialDrag(e, { kind: 'lineup', fromIndex: idx, key: 'lineup-' + idx })}
-                      onPointerMove={trackDrag}
-                      onPointerUp={endDrag}
-                      onPointerCancel={endDrag}
-                      className={`p-2 rounded-lg border select-none cursor-grab bg-white ${draggingKey === 'lineup-' + idx ? 'opacity-60 ring-2 ring-blue-400 shadow-lg' : dragOverKey === 'lineup-' + idx ? 'ring-2 ring-green-400 border-green-300' : 'border-gray-100'}`}
-                      style={{ touchAction: draggingKey === 'lineup-' + idx ? 'none' : 'auto' }}
-                    ><span className="font-bold">{l.order}：{l.player.name}</span> — {l.reason}</li>
+                      className={`p-2 rounded-lg border bg-white flex items-start gap-1 ${draggingKey === 'lineup-' + idx ? 'opacity-60 ring-2 ring-blue-400 shadow-lg' : dragOverKey === 'lineup-' + idx ? 'ring-2 ring-green-400 border-green-300' : 'border-gray-100'}`}
+                    ><span
+                        onPointerDown={(e) => beginDrag(e, { kind: 'lineup', fromIndex: idx, key: 'lineup-' + idx })}
+                        onPointerMove={trackDrag}
+                        onPointerUp={endDrag}
+                        onPointerCancel={endDrag}
+                        className="px-2.5 py-1.5 -ml-1 text-gray-400 cursor-grab select-none text-lg leading-none flex-shrink-0"
+                        style={{ touchAction: 'none' }}
+                        aria-label="ドラッグして並べ替え"
+                      >≡</span><span><span className="font-bold">{l.order}：{l.player.name}</span> — {l.reason}</span></li>
                   ))}
                 </ul>
-                <p className="text-xs text-gray-500 mt-2">打順は長押しドラッグで並べ替えできます。手直しした打順はスタメン表にも反映されます（「打順を提案」を押すとAI案で上書きされます）。試合記録で通算10打数以上の選手は、実績（打率・出塁率・長打率）も提案に反映されます。</p>
+                <p className="text-xs text-gray-500 mt-2">打順は各行の左端の「≡」をつかんで動かすと並べ替えできます。手直しした打順はスタメン表にも反映されます（「打順を提案」を押すとAI案で上書きされます）。試合記録で通算10打数以上の選手は、実績（打率・出塁率・長打率）も提案に反映されます。</p>
                 </>
               ) : (
-                <p className="text-sm text-gray-500 mt-2">守備配置が決まっていればその9人で、なければ参加選手の上位9人で打順を組みます。{teamMode === '草野球' && '草野球モードでは参加者全員分の打順を出します。'}{useDH && 'DHありでは投手の代わりにDHが打順に入ります。'}</p>
+                <p className="text-sm text-gray-500 mt-2">守備配置が決まっていればその9人で、なければ参加選手の上位9人で打順を組みます。{teamMode === '草野球' && '草野球モードでは参加者全員分の打順を出します。'}{dhCount > 0 && 'DHは指定した形（代わりに打つ／追加で全員打つ）で打順に入ります。'}</p>
               )}
             </div>
 
