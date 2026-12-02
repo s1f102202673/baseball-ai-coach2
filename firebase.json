@@ -1,1 +1,1 @@
-{"firestore":{"rules":"firestore.rules"},"functions":[{"codebase":"default","runtime":"nodejs18","source":"functions"}]}
+{"firestore":{"rules":"firestore.rules"},"functions":[{"codebase":"default","runtime":"nodejs18","source":"functions"}],"hosting":{"ignore":["firebase.json","firestore.rules",".git/**",".firebase/**","**/.*","**/node_modules/**","functions/**","**/*.md","icon.png"],"public":"."}}
