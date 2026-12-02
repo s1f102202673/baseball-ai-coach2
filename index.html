@@ -4,14 +4,41 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>野球AIコーチ</title>
+  <script src="icon-data.js"></script>
+  <script>
+    if (window.APP_ICON) {
+      var _fi = document.createElement('link'); _fi.rel = 'icon'; _fi.href = window.APP_ICON; document.head.appendChild(_fi);
+      var _ai = document.createElement('link'); _ai.rel = 'apple-touch-icon'; _ai.href = window.APP_ICON; document.head.appendChild(_ai);
+    }
+  </script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Firebase compat 版 SDK（未設定・未読込でもアプリはローカルモードで動作します） -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-functions-compat.js"></script>
+  <script src="firebase-config.js"></script>
+  <style>
+    /* モーダルの高さ上限：ブラウザ内蔵ビューア（Googleアプリ等）でも上部が隠れないよう、見えている高さ（svh）基準にする */
+    .modal-panel { max-height: calc(100vh - 2rem); max-height: calc(100svh - 2rem); }
+  </style>
 </head>
 <body>
   <div id="root"></div>
-  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
-  <script type="text/babel" src="app.js"></script>
+  <script>
+    // app.js のJSXを、Babelのclassicランタイムで明示的に変換してから実行する
+    fetch('app.js')
+      .then(function (r) { return r.text(); })
+      .then(function (code) {
+        var out = Babel.transform(code, { presets: [['react', { runtime: 'classic' }]] }).code;
+        new Function(out)();
+      })
+      .catch(function (e) {
+        document.getElementById('root').textContent = '読み込みに失敗しました: ' + e.message;
+      });
+  </script>
 </body>
 </html>
