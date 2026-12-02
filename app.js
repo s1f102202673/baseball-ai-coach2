@@ -1308,8 +1308,8 @@ const BaseballAICoach = () => {
       </header>
 
       {showSettings && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 modal-panel overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-bold text-gray-800">設定</h2>
               <button onClick={() => setShowSettings(false)} className="p-2 hover:bg-gray-100 rounded-lg">
@@ -1344,8 +1344,8 @@ const BaseballAICoach = () => {
       )}
 
       {showAuthModal && fbEnabled && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 max-h-[calc(100dvh-2rem)] overflow-y-auto">
+        <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 modal-panel overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-bold text-gray-800">{authMode === 'register' ? '新規登録' : 'ログイン'}</h2>
               <button onClick={() => setShowAuthModal(false)} className="p-2 hover:bg-gray-100 rounded-lg">
@@ -1377,7 +1377,7 @@ const BaseballAICoach = () => {
 
       {showTeamModal && fbEnabled && fbUser && (
         <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 max-h-[calc(100dvh-2rem)] overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 modal-panel overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-bold text-gray-800">チーム管理</h2>
               <button onClick={() => setShowTeamModal(false)} className="p-2 hover:bg-gray-100 rounded-lg">
@@ -1435,7 +1435,7 @@ const BaseballAICoach = () => {
 
       {showPlayerForm && (
         <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-xl max-w-2xl w-full p-6 max-h-[calc(100dvh-2rem)] overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-xl max-w-2xl w-full p-6 modal-panel overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-bold text-gray-800">{editingPlayer !== null ? '選手編集' : '選手登録'}</h2>
               <button onClick={() => { setShowPlayerForm(false); setEditingPlayer(null); }} className="p-2 hover:bg-gray-100 rounded-lg">

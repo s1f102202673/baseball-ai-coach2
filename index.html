@@ -21,6 +21,10 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-functions-compat.js"></script>
   <script src="firebase-config.js"></script>
+  <style>
+    /* モーダルの高さ上限：ブラウザ内蔵ビューア（Googleアプリ等）でも上部が隠れないよう、見えている高さ（svh）基準にする */
+    .modal-panel { max-height: calc(100vh - 2rem); max-height: calc(100svh - 2rem); }
+  </style>
 </head>
 <body>
   <div id="root"></div>
