@@ -61,7 +61,8 @@ const normalizeGame = (g) => ({
   ourScore: numOr0(g && g.ourScore),
   oppScore: numOr0(g && g.oppScore),
   memo: (g && g.memo) || '',
-  results: g && Array.isArray(g.results) ? g.results.filter(r => r && r.playerId !== undefined && r.playerId !== null).map(normalizeResult) : []
+  results: g && Array.isArray(g.results) ? g.results.filter(r => r && r.playerId !== undefined && r.playerId !== null).map(normalizeResult) : [],
+  scorebook: g && g.scorebook ? normalizeScorebook(g.scorebook) : null
 });
 
 const gameResultLabel = (g) => (g.ourScore > g.oppScore ? '勝' : g.ourScore < g.oppScore ? '負' : '分');
@@ -107,6 +108,133 @@ const computeOpponentStats = (games) => {
     if (g.memo) o.memos.push({ date: g.date, memo: g.memo });
   });
   return Object.keys(map).map(k => map[k]).sort((a, b) => b.games - a.games);
+};
+
+// --- デジタルスコアブック（打席単位の記録／イベント列から状態と成績を再計算する） ---
+const SB_RESULTS = [
+  { key: '1B', label: '安打', outs: 0 },
+  { key: '2B', label: '二塁打', outs: 0 },
+  { key: '3B', label: '三塁打', outs: 0 },
+  { key: 'HR', label: '本塁打', outs: 0 },
+  { key: 'BB', label: '四死球', outs: 0 },
+  { key: 'SO', label: '三振', outs: 1 },
+  { key: 'GO', label: 'ゴロ', outs: 1 },
+  { key: 'FO', label: 'フライ', outs: 1 },
+  { key: 'LO', label: 'ライナー', outs: 1 },
+  { key: 'SF', label: '犠飛', outs: 1 },
+  { key: 'SAC', label: '犠打', outs: 1 },
+  { key: 'E', label: '失策出塁', outs: 0 },
+  { key: 'FC', label: '野選', outs: 1 },
+  { key: 'DP', label: '併殺', outs: 2 }
+];
+const sbResultDef = (key) => SB_RESULTS.find(r => r.key === key) || { key, label: key, outs: 0 };
+const SB_NO_AB = ['BB', 'SF', 'SAC'];
+
+const normalizeScorebook = (sb) => {
+  if (!sb || typeof sb !== 'object') return null;
+  return {
+    version: 1,
+    weBatFirst: !!sb.weBatFirst,
+    pitcherId: sb.pitcherId !== undefined ? sb.pitcherId : null,
+    order: Array.isArray(sb.order) ? sb.order.slice() : [],
+    oppNames: Array.isArray(sb.oppNames) ? sb.oppNames.slice(0, 9) : [],
+    events: Array.isArray(sb.events) ? sb.events.filter(e => e && typeof e === 'object') : [],
+    finished: !!sb.finished
+  };
+};
+
+// イベント列を再生して現在の試合状況を導出する（取り消し・削除はイベントを消すだけで整合する）
+const deriveScorebookState = (sb) => {
+  const st = {
+    inning: 1, half: 'top', outs: 0, runners: [false, false, false],
+    ourScore: 0, oppScore: 0,
+    order: sb && Array.isArray(sb.order) ? [...sb.order] : [],
+    ourIdx: 0, oppIdx: 0,
+    pitcherId: sb ? sb.pitcherId : null
+  };
+  if (!sb) { st.battingSide = 'us'; st.currentBatterId = null; return st; }
+  const battingSide = () => (st.half === 'top' ? (sb.weBatFirst ? 'us' : 'them') : (sb.weBatFirst ? 'them' : 'us'));
+  const endHalf = () => {
+    st.outs = 0;
+    st.runners = [false, false, false];
+    if (st.half === 'top') st.half = 'bottom'; else { st.half = 'top'; st.inning += 1; }
+  };
+  (sb.events || []).forEach(ev => {
+    if (ev.type === 'atbat') {
+      const side = ev.side === 'them' ? 'them' : 'us';
+      if (side === 'us') { st.ourScore += numOr0(ev.runs); if (st.order.length) st.ourIdx = (st.ourIdx + 1) % st.order.length; }
+      else { st.oppScore += numOr0(ev.runs); st.oppIdx = (st.oppIdx + 1) % 9; }
+      st.outs += sbResultDef(ev.result).outs;
+      if (st.outs >= 3) endHalf();
+    } else if (ev.type === 'change') {
+      endHalf();
+    } else if (ev.type === 'runners') {
+      st.runners = [!!(ev.runners && ev.runners[0]), !!(ev.runners && ev.runners[1]), !!(ev.runners && ev.runners[2])];
+    } else if (ev.type === 'sub') {
+      const idx = st.order.findIndex(id => String(id) === String(ev.outId));
+      if (idx >= 0) st.order[idx] = ev.inId;
+    } else if (ev.type === 'pitcher') {
+      st.pitcherId = ev.pitcherId;
+    }
+  });
+  st.battingSide = battingSide();
+  st.currentBatterId = st.battingSide === 'us' && st.order.length ? st.order[st.ourIdx] : null;
+  return st;
+};
+
+// スコアブックのイベント列から、既存形式の個人成績（results）を自動集計する
+const resultsFromScorebook = (sb) => {
+  if (!sb) return [];
+  const bat = {};
+  const pit = {};
+  let pitcher = sb.pitcherId;
+  (sb.events || []).forEach(ev => {
+    if (ev.type === 'pitcher') { pitcher = ev.pitcherId; return; }
+    if (ev.type !== 'atbat') return;
+    if (ev.side === 'them') {
+      const pid = ev.pitcherId !== undefined && ev.pitcherId !== null ? ev.pitcherId : pitcher;
+      if (pid === null || pid === undefined) return;
+      if (!pit[pid]) pit[pid] = { playerId: pid, outs: 0, er: 0, so: 0 };
+      pit[pid].outs += sbResultDef(ev.result).outs;
+      pit[pid].er += numOr0(ev.runs);
+      if (ev.result === 'SO') pit[pid].so += 1;
+    } else {
+      const pid = ev.batterId;
+      if (pid === null || pid === undefined) return;
+      if (!bat[pid]) bat[pid] = { playerId: pid, ab: 0, h: 0, doubles: 0, triples: 0, hr: 0, rbi: 0, bb: 0, sb: 0 };
+      const b = bat[pid];
+      if (!SB_NO_AB.includes(ev.result)) b.ab += 1;
+      if (ev.result === '1B') b.h += 1;
+      if (ev.result === '2B') { b.h += 1; b.doubles += 1; }
+      if (ev.result === '3B') { b.h += 1; b.triples += 1; }
+      if (ev.result === 'HR') { b.h += 1; b.hr += 1; }
+      if (ev.result === 'BB') b.bb += 1;
+      b.rbi += numOr0(ev.rbi);
+    }
+  });
+  const map = {};
+  Object.values(bat).forEach(b => { map[b.playerId] = { ...normalizeResult(b), ip: 0, er: 0, so: 0 }; });
+  Object.values(pit).forEach(p => {
+    const base = map[p.playerId] || normalizeResult({ playerId: p.playerId });
+    base.ip = Math.round((p.outs / 3) * 100) / 100;
+    base.er = p.er;
+    base.so = p.so;
+    map[p.playerId] = base;
+  });
+  return Object.values(map);
+};
+
+const sbEventLabel = (ev, nameOf) => {
+  if (!ev) return '';
+  if (ev.type === 'atbat') {
+    const who = ev.side === 'them' ? (ev.batterName || '相手打者') : nameOf(ev.batterId);
+    return ev.inning + '回' + (ev.half === 'top' ? '表' : '裏') + ' ' + who + '：' + sbResultDef(ev.result).label + (numOr0(ev.runs) > 0 ? '（得点' + ev.runs + '）' : '');
+  }
+  if (ev.type === 'change') return 'チェンジ（攻守交代）';
+  if (ev.type === 'sub') return '交代：' + nameOf(ev.outId) + ' → ' + nameOf(ev.inId);
+  if (ev.type === 'pitcher') return '投手交代：' + nameOf(ev.pitcherId);
+  if (ev.type === 'runners') { const names = ['一塁', '二塁', '三塁'].filter((_, i) => ev.runners && ev.runners[i]); return '走者：' + (names.length ? names.join('・') : 'なし'); }
+  return '';
 };
 
 // エクスポート形式（v2：選手＋試合記録）。インポートは旧形式（選手の配列のみ）も受け付ける
@@ -252,7 +380,7 @@ const deserializeField = (map, players) => {
 };
 
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS };
 }
 
 const BaseballAICoach = () => {
@@ -308,6 +436,11 @@ const BaseballAICoach = () => {
   const gamesLoadedRef = useRef(false);
   const [gameForm, setGameForm] = useState(() => ({ date: new Date().toISOString().slice(0, 10), opponent: '', ourScore: '', oppScore: '', memo: '' }));
   const [expandedGameId, setExpandedGameId] = useState(null);
+  const [sbGameId, setSbGameId] = useState(null);
+  const [sbRunsDraft, setSbRunsDraft] = useState(0);
+  const [sbSetup, setSbSetup] = useState({ weBatFirst: false, pitcherId: '' });
+  const [sbSubInId, setSbSubInId] = useState('');
+  const [sbPitcherId, setSbPitcherId] = useState('');
   const [resultForm, setResultForm] = useState({ playerId: '', ab: '', h: '', doubles: '', triples: '', hr: '', rbi: '', bb: '', sb: '', ip: '', er: '', so: '' });
   // --- Firebase連携（Phase 1/2）の state ---
   const [fbEnabled] = useState(() => isFirebaseSdkReady());
@@ -947,6 +1080,67 @@ const BaseballAICoach = () => {
     setGames(prev => prev.map(g => g.id === gameId ? { ...g, results: (g.results || []).filter(r => String(r.playerId) !== String(playerId)) } : g));
   };
 
+  // --- デジタルスコアブック ---
+  const sbGame = sbGameId !== null ? games.find(g => g.id === sbGameId) || null : null;
+
+  const updateGameScorebook = (gameId, nextSb) => {
+    setGames(prev => prev.map(g => {
+      if (g.id !== gameId) return g;
+      if (!nextSb) return { ...g, scorebook: null };
+      const st = deriveScorebookState(nextSb);
+      return { ...g, scorebook: nextSb, results: resultsFromScorebook(nextSb), ourScore: st.ourScore, oppScore: st.oppScore };
+    }));
+  };
+
+  const sbPushEvent = (ev) => {
+    if (!sbGame || !sbGame.scorebook) return;
+    updateGameScorebook(sbGame.id, { ...sbGame.scorebook, events: [...sbGame.scorebook.events, ev] });
+    setSbRunsDraft(0);
+  };
+
+  const sbRemoveEvent = (index) => {
+    if (!sbGame || !sbGame.scorebook) return;
+    const events = sbGame.scorebook.events.filter((_, i) => i !== index);
+    updateGameScorebook(sbGame.id, { ...sbGame.scorebook, events });
+  };
+
+  const handleStartScorebook = () => {
+    if (!sbGame) return;
+    const orderIds = lineup && lineup.length > 0 ? lineup.map(l => l.player.id) : eligiblePlayers.slice(0, 9).map(pl => pl.id);
+    if (orderIds.length === 0) { alert('参加の選手がいません。選手管理で登録してください'); return; }
+    const pitcherId = sbSetup.pitcherId !== '' ? (isNaN(Number(sbSetup.pitcherId)) ? sbSetup.pitcherId : Number(sbSetup.pitcherId)) : (fieldPositions.P ? fieldPositions.P.id : orderIds[0]);
+    updateGameScorebook(sbGame.id, normalizeScorebook({
+      weBatFirst: sbSetup.weBatFirst,
+      pitcherId,
+      order: orderIds,
+      oppNames: ['', '', '', '', '', '', '', '', ''],
+      events: [],
+      finished: false
+    }));
+  };
+
+  const sbRecordAtBat = (resultKey) => {
+    if (!sbGame || !sbGame.scorebook) return;
+    const sb = sbGame.scorebook;
+    const st = deriveScorebookState(sb);
+    const runs = sbRunsDraft;
+    const base = { type: 'atbat', result: resultKey, runs, inning: st.inning, half: st.half, outs: st.outs, runners: [...st.runners] };
+    if (st.battingSide === 'us') {
+      sbPushEvent({ ...base, side: 'us', batterId: st.currentBatterId, rbi: runs });
+    } else {
+      const name = (sb.oppNames && sb.oppNames[st.oppIdx]) || '';
+      sbPushEvent({ ...base, side: 'them', batterName: name || ('相手' + (st.oppIdx + 1) + '番'), pitcherId: st.pitcherId, rbi: 0 });
+    }
+  };
+
+  const sbToggleRunner = (i) => {
+    if (!sbGame || !sbGame.scorebook) return;
+    const st = deriveScorebookState(sbGame.scorebook);
+    const runners = [...st.runners];
+    runners[i] = !runners[i];
+    sbPushEvent({ type: 'runners', runners });
+  };
+
   const playerNameById = (id) => {
     const pl = players.find(p => String(p.id) === String(id));
     return pl ? pl.name : '（削除済みの選手）';
@@ -1396,6 +1590,8 @@ const BaseballAICoach = () => {
   ];
 
   const formation = getFormation();
+  const sbState = sbGame && sbGame.scorebook ? deriveScorebookState(sbGame.scorebook) : null;
+  const toPlayerId = (v) => { const n = Number(v); return v === '' || isNaN(n) ? v : n; };
   const displayFieldData = fieldPositionData.map(fp => {
     const o = (formation.offsets && formation.offsets[fp.pos]) || { dx: 0, dy: 0 };
     return { ...fp, x: fp.x + o.dx, y: fp.y + o.dy };
@@ -1722,6 +1918,139 @@ const BaseballAICoach = () => {
                 {editingPlayer !== null ? '更新' : '登録'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {sbGame && (
+        <div className="fixed inset-0 z-50 bg-gray-50 overflow-y-auto">
+          <div className="max-w-2xl mx-auto p-4 pb-24">
+            <div className="flex items-center justify-between mb-3">
+              <button onClick={() => setSbGameId(null)} className="px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm">← 試合記録に戻る</button>
+              <div className="font-bold text-gray-800">スコアブック</div>
+              <div className="text-sm text-gray-500">{sbGame.date} vs {sbGame.opponent}</div>
+            </div>
+
+            {!sbGame.scorebook ? (
+              <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200 space-y-4">
+                <h3 className="font-bold text-gray-800">記録をはじめる前に</h3>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">自チームは</label>
+                  <div className="flex gap-2">
+                    <button onClick={() => setSbSetup({ ...sbSetup, weBatFirst: true })} className={`px-4 py-2 rounded-lg font-bold ${sbSetup.weBatFirst ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600'}`}>先攻</button>
+                    <button onClick={() => setSbSetup({ ...sbSetup, weBatFirst: false })} className={`px-4 py-2 rounded-lg font-bold ${!sbSetup.weBatFirst ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600'}`}>後攻</button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">先発投手</label>
+                  <select value={sbSetup.pitcherId} onChange={(e) => setSbSetup({ ...sbSetup, pitcherId: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg">
+                    <option value="">自動（守備配置の投手）</option>
+                    {eligiblePlayers.map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">打順（この順番で回ります）</label>
+                  <ol className="text-sm text-gray-700 space-y-0.5 list-none">
+                    {(lineup && lineup.length > 0 ? lineup.map(l => l.player) : eligiblePlayers.slice(0, 9)).map((pl, i) => (
+                      <li key={pl.id}>{i + 1}番 {pl.name}</li>
+                    ))}
+                  </ol>
+                  <p className="text-xs text-gray-500 mt-1">守備シフトで打順提案をしていると、その打順が使われます。代打は記録中に交代できます。</p>
+                </div>
+                <button onClick={handleStartScorebook} className="w-full bg-blue-500 text-white py-3 rounded-lg font-bold hover:bg-blue-600">記録をはじめる</button>
+                <p className="text-xs text-gray-500">記録はこの試合に保存され、ログイン中はチーム全員が閲覧・編集できます。成績（打率・OPS・投手成績）は記録から自動で集計されます。</p>
+              </div>
+            ) : (
+              <>
+                <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="text-lg font-bold text-gray-800">
+                      {sbState.inning}回{sbState.half === 'top' ? '表' : '裏'}
+                      <span className="ml-2 text-sm font-medium text-gray-600">{sbState.battingSide === 'us' ? '自チームの攻撃' : '相手の攻撃'}</span>
+                    </div>
+                    <div className="flex items-center gap-1" aria-label="アウトカウント">
+                      {[0, 1, 2].map(i => <span key={i} className={`w-3.5 h-3.5 rounded-full ${i < sbState.outs ? 'bg-red-500' : 'bg-gray-200'}`} />)}
+                      <span className="text-xs text-gray-500 ml-1">{sbState.outs}アウト</span>
+                    </div>
+                    <div className="font-bold text-gray-800">自 {sbState.ourScore} - {sbState.oppScore} 相手</div>
+                  </div>
+                  <div className="flex items-center gap-2 mt-3 flex-wrap">
+                    <span className="text-xs text-gray-500">走者（タップで変更）</span>
+                    {['一塁', '二塁', '三塁'].map((label, i) => (
+                      <button key={label} onClick={() => sbToggleRunner(i)} disabled={sbGame.scorebook.finished} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${sbState.runners[i] ? 'bg-amber-400 text-white' : 'bg-gray-100 text-gray-500'} disabled:opacity-50`}>{label}</button>
+                    ))}
+                    {sbGame.scorebook.finished ? (
+                      <button onClick={() => updateGameScorebook(sbGame.id, { ...sbGame.scorebook, finished: false })} className="ml-auto px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg">記録を再開</button>
+                    ) : (
+                      <button onClick={() => updateGameScorebook(sbGame.id, { ...sbGame.scorebook, finished: true })} className="ml-auto px-3 py-1.5 text-sm bg-gray-800 text-white rounded-lg">試合終了</button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-lg p-4 shadow-sm border border-indigo-200 mt-3">
+                  {sbState.battingSide === 'us' ? (
+                    <>
+                      <div className="text-sm text-gray-500">打者</div>
+                      <div className="text-2xl font-bold text-gray-800">{sbState.ourIdx + 1}番 {playerNameById(sbState.currentBatterId)}</div>
+                      <div className="flex gap-2 mt-3">
+                        <select value={sbSubInId} onChange={(e) => setSbSubInId(e.target.value)} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                          <option value="">代打を選ぶ</option>
+                          {eligiblePlayers.filter(pl => !sbState.order.some(id => String(id) === String(pl.id))).map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+                        </select>
+                        <button onClick={() => { if (sbSubInId !== '') { sbPushEvent({ type: 'sub', outId: sbState.currentBatterId, inId: toPlayerId(sbSubInId) }); setSbSubInId(''); } }} disabled={sbGame.scorebook.finished || sbSubInId === ''} className="px-4 py-2 bg-indigo-500 text-white rounded-lg text-sm font-bold disabled:opacity-50">代打</button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-sm text-gray-500">相手の打者（{sbState.oppIdx + 1}番）／ 投手：{playerNameById(sbState.pitcherId)}</div>
+                      <input type="text" value={(sbGame.scorebook.oppNames && sbGame.scorebook.oppNames[sbState.oppIdx]) || ''} onChange={(e) => { const names = [...(sbGame.scorebook.oppNames || [])]; while (names.length < 9) names.push(''); names[sbState.oppIdx] = e.target.value; updateGameScorebook(sbGame.id, { ...sbGame.scorebook, oppNames: names }); }} placeholder={'相手' + (sbState.oppIdx + 1) + '番の名前（任意）'} className="w-full mt-1 px-3 py-2 border border-gray-300 rounded-lg" />
+                      <div className="flex gap-2 mt-3">
+                        <select value={sbPitcherId} onChange={(e) => setSbPitcherId(e.target.value)} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                          <option value="">投手交代を選ぶ</option>
+                          {eligiblePlayers.filter(pl => String(pl.id) !== String(sbState.pitcherId)).map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+                        </select>
+                        <button onClick={() => { if (sbPitcherId !== '') { sbPushEvent({ type: 'pitcher', pitcherId: toPlayerId(sbPitcherId) }); setSbPitcherId(''); } }} disabled={sbGame.scorebook.finished || sbPitcherId === ''} className="px-4 py-2 bg-indigo-500 text-white rounded-lg text-sm font-bold disabled:opacity-50">投手交代</button>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="flex items-center gap-3 mt-4">
+                    <span className="text-sm font-medium text-gray-700">このプレーの得点</span>
+                    <button onClick={() => setSbRunsDraft(Math.max(0, sbRunsDraft - 1))} className="w-9 h-9 rounded-lg bg-gray-100 text-lg font-bold">−</button>
+                    <span className="text-xl font-bold w-6 text-center">{sbRunsDraft}</span>
+                    <button onClick={() => setSbRunsDraft(Math.min(4, sbRunsDraft + 1))} className="w-9 h-9 rounded-lg bg-gray-100 text-lg font-bold">＋</button>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-2 mt-3">
+                    {SB_RESULTS.map(r => (
+                      <button key={r.key} onClick={() => sbRecordAtBat(r.key)} disabled={sbGame.scorebook.finished} className="py-3 rounded-lg bg-blue-500 text-white font-bold text-sm hover:bg-blue-600 disabled:opacity-50">{r.label}</button>
+                    ))}
+                  </div>
+
+                  <div className="flex gap-2 mt-3">
+                    <button onClick={() => sbRemoveEvent(sbGame.scorebook.events.length - 1)} disabled={sbGame.scorebook.events.length === 0} className="flex-1 py-2.5 bg-white border border-gray-300 rounded-lg text-sm font-bold disabled:opacity-50">1つ戻る</button>
+                    <button onClick={() => sbPushEvent({ type: 'change' })} disabled={sbGame.scorebook.finished} className="flex-1 py-2.5 bg-white border border-gray-300 rounded-lg text-sm font-bold disabled:opacity-50">チェンジ（攻守交代）</button>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200 mt-3">
+                  <h3 className="font-bold text-gray-800 mb-2">記録ログ</h3>
+                  {sbGame.scorebook.events.length === 0 ? (
+                    <p className="text-sm text-gray-500">まだ記録がありません</p>
+                  ) : (
+                    <ul className="space-y-1 text-sm text-gray-700">
+                      {[...sbGame.scorebook.events].map((ev, i) => ({ ev, i })).reverse().map(({ ev, i }) => (
+                        <li key={i} className="flex items-center justify-between gap-2">
+                          <span>{sbEventLabel(ev, playerNameById)}</span>
+                          <button onClick={() => sbRemoveEvent(i)} className="text-xs text-red-500 hover:underline whitespace-nowrap">削除</button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p className="text-xs text-gray-500 mt-2">打席結果から個人成績（打率・出塁率・長打率・OPS）と投手成績（投球回・失点・奪三振）が自動集計され、試合記録タブの通算成績に反映されます。失点はその時点で投げていた投手の失点として数える目安です。盗塁は従来の個人結果入力から追加できます。</p>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -2124,11 +2453,13 @@ const BaseballAICoach = () => {
                       <span className={`ml-2 px-2 py-0.5 text-xs rounded ${gameResultLabel(g) === '勝' ? 'bg-red-100 text-red-700' : gameResultLabel(g) === '負' ? 'bg-blue-100 text-blue-700' : 'bg-gray-200 text-gray-700'}`}>{g.ourScore} - {g.oppScore} {gameResultLabel(g)}</span>
                     </div>
                     <div className="flex gap-2 items-center">
+                      <button onClick={() => { setSbGameId(g.id); setSbRunsDraft(0); }} className="px-3 py-1.5 text-sm bg-indigo-500 text-white hover:bg-indigo-600 rounded-lg font-bold">スコアブック</button>
                       <button onClick={() => setExpandedGameId(expandedGameId === g.id ? null : g.id)} className="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg">個人結果を入力</button>
                       <button onClick={() => handleDeleteGame(g.id)} className="p-2 text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
                     </div>
                   </div>
                   {g.memo && <p className="text-sm text-gray-600 mt-1">メモ：{g.memo}</p>}
+                  {g.scorebook && <p className="text-xs text-indigo-600 mt-1">スコアブックで記録{g.scorebook.finished ? '済み' : '中'}（{g.scorebook.events.filter(e => e.type === 'atbat').length}打席）— 成績は自動集計されます</p>}
                   {(g.results || []).length > 0 && (
                     <ul className="mt-2 space-y-1 text-sm text-gray-700">
                       {g.results.map(r => (
