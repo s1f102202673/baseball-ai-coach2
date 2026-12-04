@@ -452,6 +452,7 @@ const BaseballAICoach = () => {
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authInfo, setAuthInfo] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [showTeamModal, setShowTeamModal] = useState(false);
   const [teamFormName, setTeamFormName] = useState('');
@@ -782,6 +783,23 @@ const BaseballAICoach = () => {
       setAuthPassword('');
     } catch (e) {
       setAuthError(authErrorMessage(e));
+    } finally { setAuthBusy(false); }
+  };
+
+  const handlePasswordReset = async () => {
+    const auth = fbAuthRef.current;
+    if (!auth) return;
+    const email = authEmail.trim();
+    if (!email) { setAuthError('先にメールアドレスを入力してください'); setAuthInfo(''); return; }
+    setAuthBusy(true);
+    setAuthError('');
+    setAuthInfo('');
+    try {
+      await auth.sendPasswordResetEmail(email);
+      setAuthInfo('パスワード再設定用のメールを ' + email + ' に送信しました。メール内のリンクから新しいパスワードを設定してください（リンクの有効期限は約1時間です）。');
+    } catch (e) {
+      if (e && e.code === 'auth/user-not-found') setAuthError('このメールアドレスのアカウントが見つかりません');
+      else setAuthError(authErrorMessage(e));
     } finally { setAuthBusy(false); }
   };
 
@@ -1739,8 +1757,8 @@ const BaseballAICoach = () => {
               </button>
             </div>
             <div className="flex gap-2 mb-4">
-              <button onClick={() => { setAuthMode('login'); setAuthError(''); }} className={`flex-1 py-2 rounded-lg font-bold ${authMode === 'login' ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>ログイン</button>
-              <button onClick={() => { setAuthMode('register'); setAuthError(''); }} className={`flex-1 py-2 rounded-lg font-bold ${authMode === 'register' ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>新規登録</button>
+              <button onClick={() => { setAuthMode('login'); setAuthError(''); setAuthInfo(''); }} className={`flex-1 py-2 rounded-lg font-bold ${authMode === 'login' ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>ログイン</button>
+              <button onClick={() => { setAuthMode('register'); setAuthError(''); setAuthInfo(''); }} className={`flex-1 py-2 rounded-lg font-bold ${authMode === 'register' ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>新規登録</button>
             </div>
             <div className="space-y-3">
               <div>
@@ -1752,9 +1770,13 @@ const BaseballAICoach = () => {
                 <input type="password" data-auth-field="password" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} placeholder="6文字以上" className="w-full px-4 py-2 border border-gray-300 rounded-lg" />
               </div>
               {authError && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{authError}</p>}
+              {authInfo && <p className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">{authInfo}</p>}
               <button onClick={handleAuthSubmit} disabled={authBusy} className="w-full bg-blue-500 text-white py-2 rounded-lg hover:bg-blue-600 disabled:opacity-50">
                 {authBusy ? '処理中...' : (authMode === 'register' ? '登録する' : 'ログインする')}
               </button>
+              {authMode === 'login' && (
+                <button onClick={handlePasswordReset} disabled={authBusy} className="w-full text-sm text-blue-600 hover:underline disabled:opacity-50">パスワードをお忘れの方はこちら（再設定メールを送信）</button>
+              )}
               <p className="text-xs text-gray-500">登録すると、チームを作って選手や試合のデータをクラウドに保存し、メンバーと共有できます。</p>
             </div>
           </div>
