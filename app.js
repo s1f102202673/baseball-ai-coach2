@@ -62,7 +62,8 @@ const normalizeGame = (g) => ({
   oppScore: numOr0(g && g.oppScore),
   memo: (g && g.memo) || '',
   results: g && Array.isArray(g.results) ? g.results.filter(r => r && r.playerId !== undefined && r.playerId !== null).map(normalizeResult) : [],
-  scorebook: g && g.scorebook ? normalizeScorebook(g.scorebook) : null
+  scorebook: g && g.scorebook ? normalizeScorebook(g.scorebook) : null,
+  snapshot: g && g.snapshot ? normalizeSnapshot(g.snapshot) : null
 });
 
 const gameResultLabel = (g) => (g.ourScore > g.oppScore ? '勝' : g.ourScore < g.oppScore ? '負' : '分');
@@ -237,6 +238,27 @@ const sbEventLabel = (ev, nameOf) => {
   return '';
 };
 
+// 試合に「その日の打順・守備配置」のスナップショットを残す（結果入力時の参照用）
+const normalizeSnapshot = (s) => {
+  if (!s || typeof s !== 'object') return null;
+  const lineup = Array.isArray(s.lineup) ? s.lineup.filter(x => x && x.playerId !== undefined).map(x => ({ playerId: x.playerId, name: String(x.name || '') })) : [];
+  const field = {};
+  if (s.field && typeof s.field === 'object') {
+    Object.keys(s.field).forEach(pos => {
+      const v = s.field[pos];
+      if (v && v.playerId !== undefined) field[pos] = { playerId: v.playerId, name: String(v.name || '') };
+    });
+  }
+  if (!lineup.length && !Object.keys(field).length) return null;
+  return { lineup, field, capturedAt: numOr0(s.capturedAt) };
+};
+
+const buildGameSnapshot = (lineup, fieldPositions) => normalizeSnapshot({
+  lineup: (lineup || []).map(l => (l && l.player) ? { playerId: l.player.id, name: l.player.name } : null).filter(Boolean),
+  field: Object.fromEntries(Object.entries(fieldPositions || {}).filter(([, pl]) => !!pl).map(([pos, pl]) => [pos, { playerId: pl.id, name: pl.name }])),
+  capturedAt: Date.now()
+});
+
 // エクスポート形式（v2：選手＋試合記録）。インポートは旧形式（選手の配列のみ）も受け付ける
 const buildExportData = (players, games) => ({ app: 'baseball-ai-coach', version: 2, players: players || [], games: games || [] });
 const parseImportData = (data) => {
@@ -380,7 +402,7 @@ const deserializeField = (map, players) => {
 };
 
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot };
 }
 
 const BaseballAICoach = () => {
@@ -436,6 +458,7 @@ const BaseballAICoach = () => {
   const gamesLoadedRef = useRef(false);
   const [gameForm, setGameForm] = useState(() => ({ date: new Date().toISOString().slice(0, 10), opponent: '', ourScore: '', oppScore: '', memo: '' }));
   const [expandedGameId, setExpandedGameId] = useState(null);
+  const [snapshotGameId, setSnapshotGameId] = useState(null);
   const [sbGameId, setSbGameId] = useState(null);
   const [sbRunsDraft, setSbRunsDraft] = useState(0);
   const [sbSetup, setSbSetup] = useState({ weBatFirst: false, pitcherId: '' });
@@ -1055,7 +1078,7 @@ const BaseballAICoach = () => {
       alert('対戦相手を入力してください');
       return;
     }
-    const g = normalizeGame({ id: Date.now(), date: gameForm.date, opponent: gameForm.opponent.trim(), ourScore: gameForm.ourScore, oppScore: gameForm.oppScore, memo: gameForm.memo, results: [] });
+    const g = normalizeGame({ id: Date.now(), date: gameForm.date, opponent: gameForm.opponent.trim(), ourScore: gameForm.ourScore, oppScore: gameForm.oppScore, memo: gameForm.memo, results: [], snapshot: buildGameSnapshot(lineup, fieldPositions) });
     setGames(prev => [g, ...prev]);
     setGameForm({ date: new Date().toISOString().slice(0, 10), opponent: '', ourScore: '', oppScore: '', memo: '' });
   };
@@ -1135,6 +1158,10 @@ const BaseballAICoach = () => {
       events: [],
       finished: false
     }));
+    if (!sbGame.snapshot) {
+      const snap = buildGameSnapshot(lineup, fieldPositions);
+      if (snap) setGames(prev => prev.map(g => g.id === sbGame.id && !g.snapshot ? { ...g, snapshot: snap } : g));
+    }
   };
 
   const sbRecordAtBat = (resultKey) => {
@@ -1162,6 +1189,20 @@ const BaseballAICoach = () => {
   const playerNameById = (id) => {
     const pl = players.find(p => String(p.id) === String(id));
     return pl ? pl.name : '（削除済みの選手）';
+  };
+
+  // その試合の打順スナップショット順に選手を並べる（結果入力フォーム用）
+  const orderedPlayersForGame = (g) => {
+    const ids = g && g.snapshot && Array.isArray(g.snapshot.lineup) ? g.snapshot.lineup.map(x => x.playerId) : [];
+    const first = ids.map(id => players.find(pl => String(pl.id) === String(id))).filter(Boolean);
+    const rest = players.filter(pl => !ids.some(id => String(id) === String(pl.id)));
+    return [...first, ...rest];
+  };
+
+  const handleCaptureSnapshot = (gameId) => {
+    const snap = buildGameSnapshot(lineup, fieldPositions);
+    if (!snap) { alert('現在の打順・守備配置がまだありません。守備シフトで提案を受けるか配置してから押してください'); return; }
+    setGames(prev => prev.map(g => g.id === gameId ? { ...g, snapshot: snap } : g));
   };
 
   // --- 守備隊形の提案（打者の左右・傾向と場面から／キー不要） ---
@@ -2476,10 +2517,39 @@ const BaseballAICoach = () => {
                     </div>
                     <div className="flex gap-2 items-center">
                       <button onClick={() => { setSbGameId(g.id); setSbRunsDraft(0); }} className="px-3 py-1.5 text-sm bg-indigo-500 text-white hover:bg-indigo-600 rounded-lg font-bold">スコアブック</button>
+                      <button onClick={() => setSnapshotGameId(snapshotGameId === g.id ? null : g.id)} className="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg">打順・守備</button>
                       <button onClick={() => setExpandedGameId(expandedGameId === g.id ? null : g.id)} className="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg">個人結果を入力</button>
                       <button onClick={() => handleDeleteGame(g.id)} className="p-2 text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
                     </div>
                   </div>
+                  {snapshotGameId === g.id && (
+                    <div className="mt-3 border-t pt-3">
+                      {g.snapshot ? (
+                        <div className="grid grid-cols-2 gap-4 text-sm text-gray-700">
+                          <div>
+                            <div className="font-bold text-gray-800 mb-1">打順</div>
+                            <ol className="space-y-0.5">
+                              {g.snapshot.lineup.map((x, i) => <li key={i}>{i + 1}番 {x.name}</li>)}
+                              {g.snapshot.lineup.length === 0 && <li className="text-gray-400">未記録</li>}
+                            </ol>
+                          </div>
+                          <div>
+                            <div className="font-bold text-gray-800 mb-1">守備配置</div>
+                            <ul className="space-y-0.5">
+                              {['P', 'C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF'].filter(pos => g.snapshot.field[pos]).map(pos => (
+                                <li key={pos}>{pos} {g.snapshot.field[pos].name}</li>
+                              ))}
+                              {Object.keys(g.snapshot.field).length === 0 && <li className="text-gray-400">未記録</li>}
+                            </ul>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-sm text-gray-500">この試合の打順・守備はまだ記録されていません。</p>
+                      )}
+                      <button onClick={() => handleCaptureSnapshot(g.id)} className="mt-3 px-3 py-1.5 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">現在の打順・守備をこの試合に記録{g.snapshot ? 'し直す' : 'する'}</button>
+                      <p className="text-xs text-gray-500 mt-1">試合を追加した時点（またはスコアブック開始時点）の打順・守備が自動で残ります。あとから直す場合は、守備シフトで現在の配置を合わせてから押し直してください。</p>
+                    </div>
+                  )}
                   {g.memo && <p className="text-sm text-gray-600 mt-1">メモ：{g.memo}</p>}
                   {g.scorebook && <p className="text-xs text-indigo-600 mt-1">スコアブックで記録{g.scorebook.finished ? '済み' : '中'}（{g.scorebook.events.filter(e => e.type === 'atbat').length}打席）— 成績は自動集計されます</p>}
                   {(g.results || []).length > 0 && (
@@ -2494,12 +2564,18 @@ const BaseballAICoach = () => {
                   )}
                   {expandedGameId === g.id && (
                     <div className="mt-3 border-t pt-3">
+                      {g.snapshot && (g.snapshot.lineup.length > 0 || Object.keys(g.snapshot.field).length > 0) && (
+                        <div className="mb-3 text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 space-y-0.5">
+                          {g.snapshot.lineup.length > 0 && <p>打順：{g.snapshot.lineup.map((x, i) => (i + 1) + '.' + x.name).join(' ')}</p>}
+                          {Object.keys(g.snapshot.field).length > 0 && <p>守備：{['P', 'C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF'].filter(pos => g.snapshot.field[pos]).map(pos => pos + ' ' + g.snapshot.field[pos].name).join('／')}</p>}
+                        </div>
+                      )}
                       <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                         <div className="col-span-2">
                           <label className="block text-xs font-medium text-gray-700 mb-1">選手（登録済みの結果を選ぶと編集できます）</label>
                           <select data-result-field="playerId" value={resultForm.playerId} onChange={(e) => handleSelectResultPlayer(g, e.target.value)} className="w-full px-2 py-1.5 border border-gray-300 rounded-lg">
                             <option value="">選手を選択</option>
-                            {players.map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
+                            {orderedPlayersForGame(g).map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
                           </select>
                         </div>
                         {resultFields.map(f => (
