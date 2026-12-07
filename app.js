@@ -2208,27 +2208,27 @@ const BaseballAICoach = () => {
             <div className="grid gap-4">
               {players.map((player, idx) => (
                 <div key={player.id} className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
-                  <div className="flex items-center justify-between">
-                    <div className="flex-1">
-                      <div className="flex items-center gap-3 mb-2">
-                        <h3 className="text-lg font-bold text-gray-800">{player.name}</h3>
-                        <span className="px-2 py-1 bg-blue-100 text-blue-700 text-xs rounded">{player.position}（メイン）</span>
-                        {(player.subPositions || []).map(sp => <span key={sp} className="px-2 py-1 bg-teal-50 text-teal-700 text-xs rounded">{sp}（サブ）</span>)}
-                        <span className={`px-2 py-1 text-xs rounded ${player.status === '欠席' ? 'bg-red-100 text-red-700' : player.status === '未定' ? 'bg-yellow-100 text-yellow-700' : 'bg-green-100 text-green-700'}`}>{player.status || '参加'}</span>
-                        <span className="text-sm text-gray-600">{player.throwing}投{player.batting}打</span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 mb-2">
+                        <h3 className="text-lg font-bold text-gray-800 whitespace-nowrap">{player.name}</h3>
+                        <span className="px-2 py-1 bg-blue-100 text-blue-700 text-xs rounded whitespace-nowrap">{player.position}（メイン）</span>
+                        {(player.subPositions || []).map(sp => <span key={sp} className="px-2 py-1 bg-teal-50 text-teal-700 text-xs rounded whitespace-nowrap">{sp}（サブ）</span>)}
+                        <span className={`px-2 py-1 text-xs rounded whitespace-nowrap ${player.status === '欠席' ? 'bg-red-100 text-red-700' : player.status === '未定' ? 'bg-yellow-100 text-yellow-700' : 'bg-green-100 text-green-700'}`}>{player.status || '参加'}</span>
+                        <span className="text-sm text-gray-600 whitespace-nowrap">{player.throwing}投{player.batting}打</span>
                       </div>
-                      <div className="grid grid-cols-5 gap-3 text-sm">
-                        <div><span className="text-gray-500">俊敏性</span><span className="ml-2 font-bold text-blue-600">{player.speed}</span></div>
-                        <div><span className="text-gray-500">長打力</span><span className="ml-2 font-bold text-blue-600">{player.power}</span></div>
-                        <div><span className="text-gray-500">ミート</span><span className="ml-2 font-bold text-blue-600">{player.contact}</span></div>
-                        <div><span className="text-gray-500">守備力</span><span className="ml-2 font-bold text-blue-600">{player.defense}</span></div>
-                        <div><span className="text-gray-500">肩</span><span className="ml-2 font-bold text-blue-600">{player.arm}</span></div>
+                      <div className="grid grid-cols-5 gap-2 sm:gap-3 text-sm">
+                        <div className="whitespace-nowrap"><span className="text-gray-500">俊敏性</span><span className="ml-1 sm:ml-2 font-bold text-blue-600">{player.speed}</span></div>
+                        <div className="whitespace-nowrap"><span className="text-gray-500">長打力</span><span className="ml-1 sm:ml-2 font-bold text-blue-600">{player.power}</span></div>
+                        <div className="whitespace-nowrap"><span className="text-gray-500">ミート</span><span className="ml-1 sm:ml-2 font-bold text-blue-600">{player.contact}</span></div>
+                        <div className="whitespace-nowrap"><span className="text-gray-500">守備力</span><span className="ml-1 sm:ml-2 font-bold text-blue-600">{player.defense}</span></div>
+                        <div className="whitespace-nowrap"><span className="text-gray-500">肩</span><span className="ml-1 sm:ml-2 font-bold text-blue-600">{player.arm}</span></div>
                       </div>
                       {(() => { const st = statsByPlayer[player.id]; return st && (st.ab > 0 || st.ip > 0) ? (
                         <div className="text-xs text-gray-600 mt-2">通算成績（{st.games}試合）：{st.ab > 0 && <span>打率{fmtRate(st.avg)}・OPS{fmtRate(st.ops)}・{st.hr}本塁打・{st.rbi}打点・{st.sb}盗塁</span>}{st.ip > 0 && <span>／投球回{st.ip}・防御率{st.era}・奪三振{st.so}</span>}{st.ab >= STATS_MIN_AB && <span className="ml-1 px-1.5 py-0.5 bg-purple-100 text-purple-700 rounded">打順提案に実績反映中</span>}</div>
                       ) : null; })()}
                     </div>
-                    <div className="flex gap-2 items-start">
+                    <div className="flex gap-2 items-start shrink-0">
                       <button onClick={() => handleCycleStatus(idx)} className="px-2 py-1 text-xs bg-gray-100 hover:bg-gray-200 rounded-lg whitespace-nowrap">出欠を変更</button>
                       <button onClick={() => handleEditPlayer(idx)} className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg"><Edit2 className="w-5 h-5" /></button>
                       <button onClick={() => handleDeletePlayer(idx)} className="p-2 text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-5 h-5" /></button>
