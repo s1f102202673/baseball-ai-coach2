@@ -2390,7 +2390,7 @@ const BaseballAICoach = () => {
                       {fieldPositions[position.pos] ? (
                         <>
                           <text x={position.x} y={position.y} textAnchor="middle" fill="#fff" fontSize="11" fontWeight="bold">{fieldPositions[position.pos].name}</text>
-                          <text x={position.x} y={position.y + 12} textAnchor="middle" fill="#fff" fontSize="9">{fieldPositions[position.pos].position}</text>
+                          <text x={position.x} y={position.y + 12} textAnchor="middle" fill="#fff" fontSize="9">{position.pos}</text>
                         </>
                       ) : (
                         <text x={position.x} y={position.y + 5} textAnchor="middle" fill="#fff" fontSize="14" fontWeight="bold">{position.pos}</text>
