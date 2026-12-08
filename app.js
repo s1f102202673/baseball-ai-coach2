@@ -1263,8 +1263,6 @@ const BaseballAICoach = () => {
     setDhAssignments(assignments);
     const dhTargetIds = new Set(assignments.filter(a => a.target).map(a => a.target.id));
     const battingCore = fielders.filter(pl => !dhTargetIds.has(pl.id)).concat(assignments.map(a => a.player));
-    const battingIds = new Set(battingCore.map(pl => pl.id));
-    const extras = teamMode === '草野球' ? eligiblePlayers.filter(pl => !battingIds.has(pl.id) && !fielderIds.has(pl.id)) : [];
     const pool = [...battingCore];
     const pick = (w) => {
       let best = null;
@@ -1307,15 +1305,20 @@ const BaseballAICoach = () => {
         }
       });
     });
-    extras.sort((a, b) => battingScoreWithStats(b, { contact: 0.4, power: 0.3, speed: 0.3 }) - battingScoreWithStats(a, { contact: 0.4, power: 0.3, speed: 0.3 }));
-    extras.forEach((pl, i) => {
-      result.push({ order: (totalSlots + 1 + i) + '番', player: pl, reason: '全員出場のための打順。' + (4 + (i % 3)) + '回からの交代出場が目安' });
-    });
     result.forEach(r => {
       const adj = statsAdjustmentFor(r.player);
       if (adj) r.reason += '。実績反映：打率' + fmtRate(adj.st.avg) + '・出塁率' + fmtRate(adj.st.obp) + '・OPS' + fmtRate(adj.st.ops) + '（通算' + adj.st.ab + '打数）';
     });
     setLineup(result);
+  };
+
+  // 打順の手動調整（ベンチスタートの選手は打順に入れず、必要なら追加する）
+  const renumberLineup = (list) => list.map((l, i) => ({ ...l, order: (i + 1) + '番' }));
+  const handleRemoveFromLineup = (playerId) => {
+    setLineup(prev => prev ? renumberLineup(prev.filter(l => String(l.player.id) !== String(playerId))) : prev);
+  };
+  const handleAddToLineup = (player) => {
+    setLineup(prev => renumberLineup([...(prev || []), { order: '', player, reason: 'ベンチから手動で追加' }]));
   };
 
   // --- スタメン表テキスト（LINE等で共有する用） ---
@@ -2144,7 +2147,7 @@ const BaseballAICoach = () => {
             {['草野球', '本気'].map(m => (
               <button key={m} onClick={() => setTeamMode(m)} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${teamMode === m ? 'bg-indigo-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{m}モード</button>
             ))}
-            <span className="text-xs text-gray-500">{teamMode === '草野球' ? '全員に出場機会を作る運用：交代提案と参加者全員分の打順を出します' : '適性最優先でポジションを固定する運用：最適配置を提示します'}</span>
+            <span className="text-xs text-gray-500">{teamMode === '草野球' ? '全員に出場機会を作る運用：交代・ローテーション提案で全員の出番を作ります（打順は9人＋DHが基本）' : '適性最優先でポジションを固定する運用：最適配置を提示します'}</span>
           </div>
           <div className="flex items-center gap-2 flex-wrap mt-2">
             <span className="text-sm font-bold text-gray-700">DH設定</span>
@@ -2451,13 +2454,32 @@ const BaseballAICoach = () => {
                         className="px-2.5 py-1.5 -ml-1 text-gray-400 cursor-grab select-none text-lg leading-none flex-shrink-0"
                         style={{ touchAction: 'none' }}
                         aria-label="ドラッグして並べ替え"
-                      >≡</span><span><span className="font-bold">{l.order}：{l.player.name}</span> — {l.reason}</span></li>
+                      >≡</span><span className="flex-1"><span className="font-bold">{l.order}：{l.player.name}</span> — {l.reason}</span><button onClick={() => handleRemoveFromLineup(l.player.id)} className="px-2 py-1 text-xs bg-red-50 text-red-600 hover:bg-red-100 rounded-lg whitespace-nowrap flex-shrink-0">外す</button></li>
                   ))}
                 </ul>
-                <p className="text-xs text-gray-500 mt-2">打順は各行の左端の「≡」をつかんで動かすと並べ替えできます。手直しした打順はスタメン表にも反映されます（「打順を提案」を押すとAI案で上書きされます）。試合記録で通算10打数以上の選手は、実績（打率・出塁率・長打率）も提案に反映されます。</p>
+                <p className="text-xs text-gray-500 mt-2">現在の打順は{lineup.length}人です。打順は各行の左端の「≡」をつかんで動かすと並べ替えでき、右端の「外す」でベンチに戻せます。手直しした打順はスタメン表にも反映されます（「打順を提案」を押すとAI案で上書きされます）。試合記録で通算10打数以上の選手は、実績（打率・出塁率・長打率）も提案に反映されます。</p>
+                {(() => {
+                  const inLineup = new Set(lineup.map(l => String(l.player.id)));
+                  const candidates = eligiblePlayers.filter(pl => !inLineup.has(String(pl.id)));
+                  if (candidates.length === 0) return null;
+                  return (
+                    <div className="mt-3 border-t pt-3">
+                      <div className="text-sm font-bold text-gray-700 mb-2">ベンチの選手を打順に追加</div>
+                      <div className="flex flex-wrap gap-2">
+                        {candidates.map(pl => (
+                          <span key={pl.id} className="inline-flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-lg pl-3 pr-1.5 py-1.5 text-sm text-gray-700">
+                            {pl.name}（{pl.position}）
+                            <button onClick={() => handleAddToLineup(pl)} className="px-2 py-1 bg-blue-500 text-white text-xs rounded-lg hover:bg-blue-600">追加</button>
+                          </span>
+                        ))}
+                      </div>
+                      <p className="text-xs text-gray-500 mt-2">ベンチスタートの選手は打順に入っていません。途中から出したくなったらここから追加できます。</p>
+                    </div>
+                  );
+                })()}
                 </>
               ) : (
-                <p className="text-sm text-gray-500 mt-2">守備配置が決まっていればその9人で、なければ参加選手の上位9人で打順を組みます。{teamMode === '草野球' && '草野球モードでは参加者全員分の打順を出します。'}{dhCount > 0 && 'DHは指定した形（代わりに打つ／追加で全員打つ）で打順に入ります。'}</p>
+                <p className="text-sm text-gray-500 mt-2">守備配置が決まっていればその9人で、なければ参加選手の上位9人で打順を組みます。{teamMode === '草野球' && '草野球モードでも打順は9人（＋DH）が基本で、ベンチスタートの選手は入りません。全員に出番を作る場合は交代・ローテーション提案を使ってください。'}{dhCount > 0 && 'DHは指定した形（代わりに打つ／追加で全員打つ）で打順に入ります。'}</p>
               )}
             </div>
 
