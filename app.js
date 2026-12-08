@@ -480,6 +480,8 @@ const BaseballAICoach = () => {
   const [sbGameId, setSbGameId] = useState(null);
   const [sbRunsDraft, setSbRunsDraft] = useState(0);
   const [sbSetup, setSbSetup] = useState({ weBatFirst: false, pitcherId: '' });
+  const [sbSetupOrder, setSbSetupOrder] = useState(null);
+  const [sbSetupAddId, setSbSetupAddId] = useState('');
   const [sbSubInId, setSbSubInId] = useState('');
   const [sbPitcherId, setSbPitcherId] = useState('');
   const [sbRunnerPlay, setSbRunnerPlay] = useState(null);
@@ -1144,6 +1146,14 @@ const BaseballAICoach = () => {
   // --- デジタルスコアブック ---
   const sbGame = sbGameId !== null ? games.find(g => g.id === sbGameId) || null : null;
 
+  useEffect(() => {
+    setSbSetupOrder(null);
+    setSbSetupAddId('');
+    setSbSetup({ weBatFirst: false, pitcherId: '' });
+    setSbRunnerPlay(null);
+    setSbRunnerPlayerId('');
+  }, [sbGameId]);
+
   const updateGameScorebook = (gameId, nextSb) => {
     setGames(prev => prev.map(g => {
       if (g.id !== gameId) return g;
@@ -1165,11 +1175,22 @@ const BaseballAICoach = () => {
     updateGameScorebook(sbGame.id, { ...sbGame.scorebook, events });
   };
 
+  // スコアブック開始時の打順の初期値：試合のスナップショット → 現在の打順 → 参加選手の先頭9人
+  const sbInitialOrder = (game) => {
+    const snapIds = game && game.snapshot && Array.isArray(game.snapshot.lineup)
+      ? game.snapshot.lineup.map(x => x.playerId).filter(id => players.some(pl => String(pl.id) === String(id)))
+      : [];
+    if (snapIds.length > 0) return snapIds;
+    if (lineup && lineup.length > 0) return lineup.map(l => l.player.id);
+    return eligiblePlayers.slice(0, 9).map(pl => pl.id);
+  };
+
   const handleStartScorebook = () => {
     if (!sbGame) return;
-    const orderIds = lineup && lineup.length > 0 ? lineup.map(l => l.player.id) : eligiblePlayers.slice(0, 9).map(pl => pl.id);
-    if (orderIds.length === 0) { alert('参加の選手がいません。選手管理で登録してください'); return; }
-    const pitcherId = sbSetup.pitcherId !== '' ? (isNaN(Number(sbSetup.pitcherId)) ? sbSetup.pitcherId : Number(sbSetup.pitcherId)) : (fieldPositions.P ? fieldPositions.P.id : orderIds[0]);
+    const orderIds = (sbSetupOrder && sbSetupOrder.length > 0) ? sbSetupOrder : sbInitialOrder(sbGame);
+    if (orderIds.length === 0) { alert('打順に選手がいません。選手を追加してください'); return; }
+    const snapPitcher = sbGame.snapshot && sbGame.snapshot.field && sbGame.snapshot.field.P ? sbGame.snapshot.field.P.playerId : null;
+    const pitcherId = sbSetup.pitcherId !== '' ? toPlayerId(sbSetup.pitcherId) : (snapPitcher !== null ? snapPitcher : (fieldPositions.P ? fieldPositions.P.id : orderIds[0]));
     updateGameScorebook(sbGame.id, normalizeScorebook({
       weBatFirst: sbSetup.weBatFirst,
       pitcherId,
@@ -1685,6 +1706,8 @@ const BaseballAICoach = () => {
 
   const formation = getFormation();
   const sbState = sbGame && sbGame.scorebook ? deriveScorebookState(sbGame.scorebook) : null;
+  const sbSetupOrderView = sbGame && !sbGame.scorebook ? (sbSetupOrder !== null ? sbSetupOrder : sbInitialOrder(sbGame)) : [];
+  const sbSetupFromSnapshot = !!(sbGame && sbGame.snapshot && Array.isArray(sbGame.snapshot.lineup) && sbGame.snapshot.lineup.some(x => players.some(pl => String(pl.id) === String(x.playerId))));
   const toPlayerId = (v) => { const n = Number(v); return v === '' || isNaN(n) ? v : n; };
   const displayFieldData = fieldPositionData.map(fp => {
     const o = (formation.offsets && formation.offsets[fp.pos]) || { dx: 0, dy: 0 };
@@ -2042,18 +2065,33 @@ const BaseballAICoach = () => {
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">先発投手</label>
                   <select value={sbSetup.pitcherId} onChange={(e) => setSbSetup({ ...sbSetup, pitcherId: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg">
-                    <option value="">自動（守備配置の投手）</option>
+                    <option value="">自動（試合のスナップショット／現在の守備配置の投手）</option>
                     {eligiblePlayers.map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">打順（この順番で回ります）</label>
-                  <ol className="text-sm text-gray-700 space-y-0.5 list-none">
-                    {(lineup && lineup.length > 0 ? lineup.map(l => l.player) : eligiblePlayers.slice(0, 9)).map((pl, i) => (
-                      <li key={pl.id}>{i + 1}番 {pl.name}</li>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">打順（当日の打順に合わせてから開始してください）</label>
+                  {sbSetupFromSnapshot && <p className="text-xs text-indigo-600 mb-1">この試合に保存された打順（スナップショット）を初期値にしています。</p>}
+                  <ol className="text-sm text-gray-700 list-none space-y-1">
+                    {sbSetupOrderView.map((pid, i) => (
+                      <li key={pid} className="flex items-center gap-1.5 bg-gray-50 border border-gray-200 rounded-lg px-2 py-1.5">
+                        <span className="font-bold w-9">{i + 1}番</span>
+                        <span className="flex-1 font-medium">{playerNameById(pid)}</span>
+                        <button onClick={() => setSbSetupOrder(moveItemInArray(sbSetupOrderView, i, i - 1))} disabled={i === 0} className="px-2 py-1 bg-white border border-gray-300 rounded disabled:opacity-40" aria-label="上へ">↑</button>
+                        <button onClick={() => setSbSetupOrder(moveItemInArray(sbSetupOrderView, i, i + 1))} disabled={i === sbSetupOrderView.length - 1} className="px-2 py-1 bg-white border border-gray-300 rounded disabled:opacity-40" aria-label="下へ">↓</button>
+                        <button onClick={() => setSbSetupOrder(sbSetupOrderView.filter((_, j) => j !== i))} className="px-2 py-1 bg-red-50 text-red-600 rounded">外す</button>
+                      </li>
                     ))}
+                    {sbSetupOrderView.length === 0 && <li className="text-gray-400 py-2">打順が空です。下から選手を追加してください。</li>}
                   </ol>
-                  <p className="text-xs text-gray-500 mt-1">守備シフトで打順提案をしていると、その打順が使われます。代打は記録中に交代できます。</p>
+                  <div className="flex gap-2 mt-2">
+                    <select value={sbSetupAddId} onChange={(e) => setSbSetupAddId(e.target.value)} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                      <option value="">打順に入っていない選手</option>
+                      {players.filter(pl => !sbSetupOrderView.some(id => String(id) === String(pl.id))).map(pl => <option key={pl.id} value={pl.id}>{pl.name}（{pl.position}）</option>)}
+                    </select>
+                    <button onClick={() => { if (sbSetupAddId !== '') { setSbSetupOrder([...sbSetupOrderView, toPlayerId(sbSetupAddId)]); setSbSetupAddId(''); } }} disabled={sbSetupAddId === ''} className="px-4 py-2 bg-blue-500 text-white rounded-lg text-sm font-bold disabled:opacity-50">追加</button>
+                  </div>
+                  <p className="text-xs text-gray-500 mt-1">過去の試合を入力するときは、まずここで当日の打順を再現してください。記録を始めたあとの交代は代打で行います。</p>
                 </div>
                 <button onClick={handleStartScorebook} className="w-full bg-blue-500 text-white py-3 rounded-lg font-bold hover:bg-blue-600">記録をはじめる</button>
                 <p className="text-xs text-gray-500">記録はこの試合に保存され、ログイン中はチーム全員が閲覧・編集できます。成績（打率・OPS・投手成績）は記録から自動で集計されます。</p>
