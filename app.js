@@ -123,10 +123,10 @@ const SB_RESULTS = [
   { key: 'FO', label: 'フライ', outs: 1 },
   { key: 'LO', label: 'ライナー', outs: 1 },
   { key: 'SF', label: '犠飛', outs: 1 },
-  { key: 'SAC', label: '犠打', outs: 1 },
-  { key: 'E', label: '失策出塁', outs: 0 },
-  { key: 'FC', label: '野選', outs: 1 },
-  { key: 'DP', label: '併殺', outs: 2 }
+  { key: 'SAC', label: '犠打', outs: 1, sub: 'バントで進塁' },
+  { key: 'E', label: 'エラー出塁', outs: 0, sub: '守備のミスでセーフ' },
+  { key: 'FC', label: '野手選択', outs: 1, sub: '走者を狙って打者セーフ' },
+  { key: 'DP', label: '併殺', outs: 2, sub: 'ダブルプレー' }
 ];
 const sbResultDef = (key) => SB_RESULTS.find(r => r.key === key) || { key, label: key, outs: 0 };
 const SB_NO_AB = ['BB', 'SF', 'SAC'];
@@ -169,6 +169,12 @@ const deriveScorebookState = (sb) => {
       if (st.outs >= 3) endHalf();
     } else if (ev.type === 'change') {
       endHalf();
+    } else if (ev.type === 'runnerplay') {
+      if (numOr0(ev.runs) > 0) { if (ev.side === 'them') st.oppScore += numOr0(ev.runs); else st.ourScore += numOr0(ev.runs); }
+      if (ev.play === 'CS' || ev.play === 'PO') {
+        st.outs += 1;
+        if (st.outs >= 3) endHalf();
+      }
     } else if (ev.type === 'runners') {
       st.runners = [!!(ev.runners && ev.runners[0]), !!(ev.runners && ev.runners[1]), !!(ev.runners && ev.runners[2])];
     } else if (ev.type === 'sub') {
@@ -191,6 +197,13 @@ const resultsFromScorebook = (sb) => {
   let pitcher = sb.pitcherId;
   (sb.events || []).forEach(ev => {
     if (ev.type === 'pitcher') { pitcher = ev.pitcherId; return; }
+    if (ev.type === 'runnerplay') {
+      if (ev.play === 'SB' && ev.side !== 'them' && ev.playerId !== null && ev.playerId !== undefined) {
+        if (!bat[ev.playerId]) bat[ev.playerId] = { playerId: ev.playerId, ab: 0, h: 0, doubles: 0, triples: 0, hr: 0, rbi: 0, bb: 0, sb: 0 };
+        bat[ev.playerId].sb += 1;
+      }
+      return;
+    }
     if (ev.type !== 'atbat') return;
     if (ev.side === 'them') {
       const pid = ev.pitcherId !== undefined && ev.pitcherId !== null ? ev.pitcherId : pitcher;
@@ -232,6 +245,11 @@ const sbEventLabel = (ev, nameOf) => {
     return ev.inning + '回' + (ev.half === 'top' ? '表' : '裏') + ' ' + who + '：' + sbResultDef(ev.result).label + (numOr0(ev.runs) > 0 ? '（得点' + ev.runs + '）' : '');
   }
   if (ev.type === 'change') return 'チェンジ（攻守交代）';
+  if (ev.type === 'runnerplay') {
+    const playLabel = { SB: '盗塁', CS: '盗塁死', PO: '牽制アウト', WP: '暴投・捕逸' }[ev.play] || '走者プレー';
+    const who = ev.side === 'them' ? '相手走者' : (ev.playerId !== null && ev.playerId !== undefined ? nameOf(ev.playerId) : '走者');
+    return ev.inning + '回' + (ev.half === 'top' ? '表' : '裏') + ' ' + playLabel + '：' + who + (numOr0(ev.runs) > 0 ? '（得点' + ev.runs + '）' : '');
+  }
   if (ev.type === 'sub') return '交代：' + nameOf(ev.outId) + ' → ' + nameOf(ev.inId);
   if (ev.type === 'pitcher') return '投手交代：' + nameOf(ev.pitcherId);
   if (ev.type === 'runners') { const names = ['一塁', '二塁', '三塁'].filter((_, i) => ev.runners && ev.runners[i]); return '走者：' + (names.length ? names.join('・') : 'なし'); }
@@ -464,6 +482,8 @@ const BaseballAICoach = () => {
   const [sbSetup, setSbSetup] = useState({ weBatFirst: false, pitcherId: '' });
   const [sbSubInId, setSbSubInId] = useState('');
   const [sbPitcherId, setSbPitcherId] = useState('');
+  const [sbRunnerPlay, setSbRunnerPlay] = useState(null);
+  const [sbRunnerPlayerId, setSbRunnerPlayerId] = useState('');
   const [resultForm, setResultForm] = useState({ playerId: '', ab: '', h: '', doubles: '', triples: '', hr: '', rbi: '', bb: '', sb: '', ip: '', er: '', so: '' });
   // --- Firebase連携（Phase 1/2）の state ---
   const [fbEnabled] = useState(() => isFirebaseSdkReady());
@@ -1184,6 +1204,18 @@ const BaseballAICoach = () => {
     const runners = [...st.runners];
     runners[i] = !runners[i];
     sbPushEvent({ type: 'runners', runners });
+  };
+
+  const sbRecordRunnerPlay = (play, playerId) => {
+    if (!sbGame || !sbGame.scorebook) return;
+    const st = deriveScorebookState(sbGame.scorebook);
+    sbPushEvent({
+      type: 'runnerplay', play, side: st.battingSide,
+      playerId: playerId !== undefined && playerId !== null && playerId !== '' ? toPlayerId(playerId) : null,
+      runs: sbRunsDraft, inning: st.inning, half: st.half
+    });
+    setSbRunnerPlay(null);
+    setSbRunnerPlayerId('');
   };
 
   const playerNameById = (id) => {
@@ -2089,13 +2121,36 @@ const BaseballAICoach = () => {
 
                   <div className="grid grid-cols-4 gap-2 mt-3">
                     {SB_RESULTS.map(r => (
-                      <button key={r.key} onClick={() => sbRecordAtBat(r.key)} disabled={sbGame.scorebook.finished} className="py-3 rounded-lg bg-blue-500 text-white font-bold text-sm hover:bg-blue-600 disabled:opacity-50">{r.label}</button>
+                      <button key={r.key} onClick={() => sbRecordAtBat(r.key)} disabled={sbGame.scorebook.finished} className="py-3 rounded-lg bg-blue-500 text-white font-bold text-sm hover:bg-blue-600 disabled:opacity-50">{r.label}{r.sub && <span className="block text-[10px] font-normal opacity-90 mt-0.5">{r.sub}</span>}</button>
                     ))}
                   </div>
 
                   <div className="flex gap-2 mt-3">
                     <button onClick={() => sbRemoveEvent(sbGame.scorebook.events.length - 1)} disabled={sbGame.scorebook.events.length === 0} className="flex-1 py-2.5 bg-white border border-gray-300 rounded-lg text-sm font-bold disabled:opacity-50">1つ戻る</button>
                     <button onClick={() => sbPushEvent({ type: 'change' })} disabled={sbGame.scorebook.finished} className="flex-1 py-2.5 bg-white border border-gray-300 rounded-lg text-sm font-bold disabled:opacity-50">チェンジ（攻守交代）</button>
+                  </div>
+
+                  <div className="mt-4 border-t pt-3">
+                    <div className="text-sm font-bold text-gray-700 mb-2">打席以外のプレー（走者）</div>
+                    <div className="grid grid-cols-4 gap-2">
+                      {[['SB', '盗塁'], ['CS', '盗塁死'], ['PO', '牽制アウト'], ['WP', '暴投・捕逸']].map(([play, label]) => (
+                        <button key={play} disabled={sbGame.scorebook.finished} onClick={() => {
+                          if (play === 'WP' || sbState.battingSide === 'them') sbRecordRunnerPlay(play, null);
+                          else setSbRunnerPlay(sbRunnerPlay === play ? null : play);
+                        }} className={`py-2.5 rounded-lg border font-bold text-sm disabled:opacity-50 ${sbRunnerPlay === play ? 'bg-amber-100 border-amber-400 text-amber-800' : 'bg-white border-gray-300 text-gray-700'}`}>{label}</button>
+                      ))}
+                    </div>
+                    {sbRunnerPlay && sbState.battingSide === 'us' && (
+                      <div className="flex gap-2 mt-2">
+                        <select value={sbRunnerPlayerId} onChange={(e) => setSbRunnerPlayerId(e.target.value)} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                          <option value="">走者を選ぶ（任意）</option>
+                          {sbState.order.map(id => <option key={id} value={id}>{playerNameById(id)}</option>)}
+                        </select>
+                        <button onClick={() => sbRecordRunnerPlay(sbRunnerPlay, sbRunnerPlayerId)} className="px-4 py-2 bg-amber-500 text-white rounded-lg text-sm font-bold">記録</button>
+                        <button onClick={() => { setSbRunnerPlay(null); setSbRunnerPlayerId(''); }} className="px-3 py-2 bg-gray-100 rounded-lg text-sm">やめる</button>
+                      </div>
+                    )}
+                    <p className="text-xs text-gray-500 mt-2">盗塁は選んだ選手の個人成績（盗塁数）にも反映されます。盗塁死・牽制アウトはアウトカウントに加算されます。進塁後の走者の位置は、上の走者チップで合わせてください。得点が入った場合は、先に上の「このプレーの得点」を合わせてから記録してください。</p>
                   </div>
                 </div>
 
@@ -2113,7 +2168,7 @@ const BaseballAICoach = () => {
                       ))}
                     </ul>
                   )}
-                  <p className="text-xs text-gray-500 mt-2">打席結果から個人成績（打率・出塁率・長打率・OPS）と投手成績（投球回・失点・奪三振）が自動集計され、試合記録タブの通算成績に反映されます。失点はその時点で投げていた投手の失点として数える目安です。盗塁は従来の個人結果入力から追加できます。</p>
+                  <p className="text-xs text-gray-500 mt-2">打席結果から個人成績（打率・出塁率・長打率・OPS・盗塁）と投手成績（投球回・失点・奪三振）が自動集計され、試合記録タブの通算成績に反映されます。失点はその時点で投げていた投手の失点として数える目安です。</p>
                 </div>
               </>
             )}
