@@ -13,6 +13,7 @@ const MessageSquare = makeIcon(<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 
 const X = makeIcon(<><path d="M18 6 6 18" /><path d="m6 6 12 12" /></>);
 const Menu = makeIcon(<><path d="M4 6h16" /><path d="M4 12h16" /><path d="M4 18h16" /></>);
 const Plus = makeIcon(<><path d="M5 12h14" /><path d="M12 5v14" /></>);
+const CalendarDays = makeIcon(<><path d="M8 2v4" /><path d="M16 2v4" /><rect width="18" height="18" x="3" y="4" rx="2" /><path d="M3 10h18" /><path d="M8 14h.01" /><path d="M12 14h.01" /><path d="M16 14h.01" /><path d="M8 18h.01" /><path d="M12 18h.01" /></>);
 const Trash2 = makeIcon(<><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /><path d="M10 11v6" /><path d="M14 11v6" /></>);
 const Edit2 = makeIcon(<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />);
 const Save = makeIcon(<><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" /><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" /><path d="M7 3v4a1 1 0 0 0 1 1h7" /></>);
@@ -67,6 +68,45 @@ const normalizeGame = (g) => ({
 });
 
 const gameResultLabel = (g) => (g.ourScore > g.oppScore ? '勝' : g.ourScore < g.oppScore ? '負' : '分');
+
+// --- 予定・出欠 ---
+const EVENT_TYPES = ['試合', '練習', 'その他'];
+const ATTENDANCE_STATUSES = ['参加', '欠席', '未定'];
+
+const normalizeEvent = (ev) => {
+  const responses = {};
+  if (ev && ev.responses && typeof ev.responses === 'object') {
+    Object.keys(ev.responses).forEach(k => {
+      const r = ev.responses[k] || {};
+      responses[k] = { status: ATTENDANCE_STATUSES.includes(r.status) ? r.status : '未定', comment: typeof r.comment === 'string' ? r.comment : '' };
+    });
+  }
+  return {
+    id: ev && ev.id ? ev.id : Date.now(),
+    date: (ev && ev.date) || '',
+    time: (ev && ev.time) || '',
+    type: ev && EVENT_TYPES.includes(ev.type) ? ev.type : '試合',
+    title: (ev && ev.title) || '',
+    place: (ev && ev.place) || '',
+    memo: (ev && ev.memo) || '',
+    responses,
+    gameId: ev && ev.gameId ? ev.gameId : null,
+    createdAt: ev && ev.createdAt ? ev.createdAt : 0
+  };
+};
+
+// 予定の出欠を選手数で集計する（未回答は none）
+const summarizeEventResponses = (ev, players) => {
+  const counts = { join: 0, absent: 0, undecided: 0, none: 0 };
+  (players || []).forEach(pl => {
+    const r = ev && ev.responses ? ev.responses[pl.id] : null;
+    if (!r) counts.none += 1;
+    else if (r.status === '参加') counts.join += 1;
+    else if (r.status === '欠席') counts.absent += 1;
+    else counts.undecided += 1;
+  });
+  return counts;
+};
 
 // 選手ごとの通算成績を集計する（打率・出塁率・長打率・OPS・防御率）
 const computePlayerStats = (games) => {
@@ -420,7 +460,7 @@ const deserializeField = (map, players) => {
 };
 
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot, normalizeEvent, summarizeEventResponses, EVENT_TYPES, ATTENDANCE_STATUSES };
 }
 
 const BaseballAICoach = () => {
@@ -475,6 +515,11 @@ const BaseballAICoach = () => {
   const [games, setGames] = useState([]);
   const gamesLoadedRef = useRef(false);
   const [gameForm, setGameForm] = useState(() => ({ date: new Date().toISOString().slice(0, 10), opponent: '', ourScore: '', oppScore: '', memo: '' }));
+  const [events, setEvents] = useState([]);
+  const eventsLoadedRef = useRef(false);
+  const [eventForm, setEventForm] = useState(() => ({ date: new Date().toISOString().slice(0, 10), time: '', type: '試合', title: '', place: '', memo: '' }));
+  const [editingEventId, setEditingEventId] = useState(null);
+  const [expandedEventId, setExpandedEventId] = useState(null);
   const [expandedGameId, setExpandedGameId] = useState(null);
   const [snapshotGameId, setSnapshotGameId] = useState(null);
   const [sbGameId, setSbGameId] = useState(null);
@@ -507,7 +552,7 @@ const BaseballAICoach = () => {
   const fbAuthRef = useRef(null);
   const storageModeRef = useRef('local');
   const cloudReadyRef = useRef(false);
-  const cloudJsonRef = useRef({ players: '', games: '', settings: '' });
+  const cloudJsonRef = useRef({ players: '', games: '', settings: '', events: '' });
   const playersRef = useRef([]);
   const sharedBoardRef = useRef(null); // クラウドから届いた打順・守備配置（生データ）。選手一覧が揃ってから反映する
   const boardLoadedRef = useRef(false); // 打順・守備配置の読み込みが終わるまで保存しない（初回描画で保存済みデータを消さないため）
@@ -620,6 +665,20 @@ const BaseballAICoach = () => {
   }, [games]);
 
   useEffect(() => {
+    try {
+      const savedEvents = localStorage.getItem('baseball_events');
+      if (savedEvents) setEvents(JSON.parse(savedEvents).map(normalizeEvent));
+    } catch (e) {}
+    eventsLoadedRef.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (!eventsLoadedRef.current) return;
+    if (storageModeRef.current === 'cloud') { syncEventsToCloud(); return; }
+    try { localStorage.setItem('baseball_events', JSON.stringify(events)); } catch (e) {}
+  }, [events]);
+
+  useEffect(() => {
     if (storageModeRef.current === 'cloud') { syncPlayersToCloud(); return; }
     if (players.length > 0) {
       localStorage.setItem('baseball_players', JSON.stringify(players));
@@ -690,6 +749,10 @@ const BaseballAICoach = () => {
       setGames(savedGames ? JSON.parse(savedGames).map(normalizeGame) : []);
     } catch (e) {}
     try {
+      const savedEvents = localStorage.getItem('baseball_events');
+      setEvents(savedEvents ? JSON.parse(savedEvents).map(normalizeEvent) : []);
+    } catch (e) {}
+    try {
       setTeamMode(localStorage.getItem('baseball_team_mode') || '本気');
       setDhCount(readDhCount());
     } catch (e) {}
@@ -723,7 +786,7 @@ const BaseballAICoach = () => {
     storageModeRef.current = 'cloud';
     cloudReadyRef.current = false;
     sharedBoardRef.current = null;
-    cloudJsonRef.current = { players: '', games: '', settings: '' };
+    cloudJsonRef.current = { players: '', games: '', settings: '', events: '' };
     const db = fbDbRef.current;
     const teamRef = db.collection('teams').doc(currentTeamId);
     const unsubs = [];
@@ -741,6 +804,12 @@ const BaseballAICoach = () => {
       cloudJsonRef.current.games = stableStringify(list);
       setGames(list);
     }, err => console.error('試合データの取得に失敗しました', err)));
+    unsubs.push(teamRef.collection('events').onSnapshot(snap => {
+      const list = [];
+      snap.forEach(d => list.push(normalizeEvent({ ...d.data(), id: toAppId(d.id) })));
+      cloudJsonRef.current.events = stableStringify(list);
+      setEvents(list);
+    }, err => console.error('予定データの取得に失敗しました', err)));
     unsubs.push(teamRef.collection('settings').doc('app').onSnapshot(doc => {
       if (!doc.exists) return;
       const d = doc.data() || {};
@@ -789,6 +858,14 @@ const BaseballAICoach = () => {
     if (cloudJsonRef.current.games === json) return;
     cloudJsonRef.current.games = json;
     syncCollectionToCloud(currentTeamId, 'games', games);
+  };
+
+  const syncEventsToCloud = () => {
+    if (!cloudReadyRef.current || !currentTeamId) return;
+    const json = stableStringify(events);
+    if (cloudJsonRef.current.events === json) return;
+    cloudJsonRef.current.events = json;
+    syncCollectionToCloud(currentTeamId, 'events', events);
   };
 
   const saveSettingsToCloud = () => {
@@ -907,13 +984,16 @@ const BaseballAICoach = () => {
     if (!currentTeamId || !currentTeam) return;
     let localPlayers = [];
     let localGames = [];
+    let localEvents = [];
     try { localPlayers = JSON.parse(localStorage.getItem('baseball_players') || '[]'); } catch (e) {}
     try { localGames = JSON.parse(localStorage.getItem('baseball_games') || '[]'); } catch (e) {}
+    try { localEvents = JSON.parse(localStorage.getItem('baseball_events') || '[]').map(normalizeEvent); } catch (e) {}
     const payload = buildMigrationPayload(localPlayers, localGames);
-    if (!payload.players.length && !payload.games.length) { alert('この端末に移行できるデータがありません'); return; }
-    if (!window.confirm('この端末のデータ（選手' + payload.players.length + '人・試合' + payload.games.length + '件）をチーム「' + currentTeam.name + '」にアップロードします。同じIDのデータは上書きされます。よろしいですか？')) return;
+    if (!payload.players.length && !payload.games.length && !localEvents.length) { alert('この端末に移行できるデータがありません'); return; }
+    if (!window.confirm('この端末のデータ（選手' + payload.players.length + '人・試合' + payload.games.length + '件・予定' + localEvents.length + '件）をチーム「' + currentTeam.name + '」にアップロードします。同じIDのデータは上書きされます。よろしいですか？')) return;
     await syncCollectionToCloud(currentTeamId, 'players', payload.players);
     await syncCollectionToCloud(currentTeamId, 'games', payload.games);
+    if (localEvents.length) await syncCollectionToCloud(currentTeamId, 'events', localEvents);
     alert('アップロードが完了しました');
   };
 
@@ -1110,6 +1190,69 @@ const BaseballAICoach = () => {
       setGames(prev => prev.filter(g => g.id !== id));
       if (expandedGameId === id) setExpandedGameId(null);
     }
+  };
+
+  // --- 予定・出欠 ---
+  const blankEventForm = () => ({ date: new Date().toISOString().slice(0, 10), time: '', type: '試合', title: '', place: '', memo: '' });
+
+  const handleSaveEvent = () => {
+    if (!eventForm.date) { alert('日付を入力してください'); return; }
+    if (editingEventId !== null) {
+      setEvents(prev => prev.map(ev => ev.id === editingEventId ? normalizeEvent({ ...ev, date: eventForm.date, time: eventForm.time, type: eventForm.type, title: eventForm.title, place: eventForm.place, memo: eventForm.memo }) : ev));
+      setEditingEventId(null);
+    } else {
+      setEvents(prev => [...prev, normalizeEvent({ ...eventForm, id: Date.now(), createdAt: Date.now() })]);
+    }
+    setEventForm(blankEventForm());
+  };
+
+  const handleEditEvent = (ev) => {
+    setEventForm({ date: ev.date, time: ev.time, type: ev.type, title: ev.title, place: ev.place, memo: ev.memo });
+    setEditingEventId(ev.id);
+    window.scrollTo(0, 0);
+  };
+
+  const handleDeleteEvent = (id) => {
+    if (window.confirm('この予定を削除しますか？（出欠の回答も消えます）')) {
+      setEvents(prev => prev.filter(ev => ev.id !== id));
+      if (expandedEventId === id) setExpandedEventId(null);
+      if (editingEventId === id) { setEditingEventId(null); setEventForm(blankEventForm()); }
+    }
+  };
+
+  const handleSetAttendance = (eventId, playerId, status) => {
+    setEvents(prev => prev.map(ev => {
+      if (ev.id !== eventId) return ev;
+      const responses = { ...ev.responses };
+      const cur = responses[playerId] || { status: '未定', comment: '' };
+      responses[playerId] = { ...cur, status };
+      return { ...ev, responses };
+    }));
+  };
+
+  const handleSetAttendanceComment = (eventId, playerId, comment) => {
+    setEvents(prev => prev.map(ev => {
+      if (ev.id !== eventId) return ev;
+      const responses = { ...ev.responses };
+      const cur = responses[playerId] || { status: '未定', comment: '' };
+      responses[playerId] = { ...cur, comment };
+      return { ...ev, responses };
+    }));
+  };
+
+  const handleApplyAttendanceToPlayers = (ev) => {
+    if (!window.confirm('この予定の出欠を、選手の参加ステータスに反映します（参加→参加、欠席→欠席、未定→未定）。打順・守備の提案は「参加」の選手だけが対象になります。よろしいですか？')) return;
+    const apply = (list) => list.map(pl => { const r = ev.responses[pl.id]; return r ? { ...pl, status: r.status } : pl; });
+    setPlayers(prev => apply(prev));
+    setBenchPlayers(prev => apply(prev));
+    alert('反映しました。守備シフトのタブで打順提案を確認できます');
+  };
+
+  const handleCreateGameFromEvent = (ev) => {
+    const g = normalizeGame({ id: Date.now(), date: ev.date, opponent: ev.type === '試合' ? ev.title : '', memo: ev.memo || '', results: [], snapshot: buildGameSnapshot(lineup, fieldPositions) });
+    setGames(prev => [g, ...prev]);
+    setEvents(prev => prev.map(x => x.id === ev.id ? { ...x, gameId: g.id } : x));
+    setActiveTab('games');
   };
 
   const handleSelectResultPlayer = (game, playerId) => {
@@ -1774,6 +1917,7 @@ const BaseballAICoach = () => {
               {[
                 { id: 'chat', icon: MessageSquare, label: 'AI相談' },
                 { id: 'players', icon: Users, label: '選手管理' },
+                { id: 'events', icon: CalendarDays, label: '予定' },
                 { id: 'defense', icon: Shield, label: '守備シフト' },
                 { id: 'games', icon: Trophy, label: '試合記録' },
                 { id: 'strategy', icon: BarChart3, label: '戦略分析' }
@@ -2219,6 +2363,7 @@ const BaseballAICoach = () => {
           {[
             { id: 'chat', icon: MessageSquare, label: 'AI相談' },
             { id: 'players', icon: Users, label: '選手管理' },
+            { id: 'events', icon: CalendarDays, label: '予定' },
             { id: 'defense', icon: Shield, label: '守備シフト' },
             { id: 'games', icon: Trophy, label: '試合記録' },
             { id: 'strategy', icon: BarChart3, label: '戦略分析' }
@@ -2589,6 +2734,119 @@ const BaseballAICoach = () => {
             </div>
           </div>
         )}
+
+        {activeTab === 'events' && (() => {
+          const todayStr = new Date().toISOString().slice(0, 10);
+          const sortedEvents = [...events].sort((a, b) => (a.date === b.date ? String(a.time || '').localeCompare(String(b.time || '')) : (a.date < b.date ? -1 : 1)));
+          const upcomingEvents = sortedEvents.filter(ev => ev.date >= todayStr);
+          const pastEvents = sortedEvents.filter(ev => ev.date < todayStr).reverse();
+          const weekdayOf = (d) => d ? ['日', '月', '火', '水', '木', '金', '土'][new Date(d + 'T00:00:00').getDay()] : '';
+          const renderEventCard = (ev) => {
+            const counts = summarizeEventResponses(ev, players);
+            const expanded = expandedEventId === ev.id;
+            return (
+              <div key={ev.id} className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="font-bold text-gray-800">
+                    {ev.date || '日付未入力'}{ev.date ? '（' + weekdayOf(ev.date) + '）' : ''}{ev.time ? ' ' + ev.time : ''}
+                    <span className={`ml-2 px-2 py-0.5 text-xs rounded ${ev.type === '試合' ? 'bg-red-100 text-red-700' : ev.type === '練習' ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-700'}`}>{ev.type}</span>
+                    <span className="ml-2">{ev.title || '（タイトル未入力）'}</span>
+                  </div>
+                  <div className="flex gap-2 items-center">
+                    <button onClick={() => setExpandedEventId(expanded ? null : ev.id)} className="px-3 py-1.5 text-sm bg-indigo-500 text-white hover:bg-indigo-600 rounded-lg font-bold">出欠を入力</button>
+                    <button onClick={() => handleEditEvent(ev)} className="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg">編集</button>
+                    {ev.type === '試合' && !ev.gameId && <button onClick={() => handleCreateGameFromEvent(ev)} className="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg">試合記録を作る</button>}
+                    {ev.gameId && <button onClick={() => setActiveTab('games')} className="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg">試合記録を見る</button>}
+                    <button onClick={() => handleDeleteEvent(ev.id)} className="p-2 text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+                  </div>
+                </div>
+                {ev.place && <p className="text-sm text-gray-600 mt-1">場所：{ev.place}</p>}
+                {ev.memo && <p className="text-sm text-gray-600 mt-1">メモ：{ev.memo}</p>}
+                <p className="text-sm text-gray-700 mt-1">参加 {counts.join}人／未定 {counts.undecided}人／欠席 {counts.absent}人／未回答 {counts.none}人</p>
+                {expanded && (
+                  <div className="mt-3 border-t pt-3 space-y-2">
+                    {players.length === 0 && <p className="text-sm text-gray-500">選手がまだ登録されていません。選手管理で登録してください。</p>}
+                    {players.map(pl => {
+                      const r = ev.responses[pl.id] || null;
+                      const cur = r ? r.status : null;
+                      return (
+                        <div key={pl.id} className="flex items-center gap-2 flex-wrap">
+                          <span className="font-medium text-gray-800 w-24 truncate">{pl.name}</span>
+                          {ATTENDANCE_STATUSES.map(st => (
+                            <button key={st} onClick={() => handleSetAttendance(ev.id, pl.id, st)} className={`px-3 py-1 rounded-lg text-sm font-bold ${cur === st ? (st === '参加' ? 'bg-green-500 text-white' : st === '欠席' ? 'bg-red-500 text-white' : 'bg-gray-500 text-white') : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{st}</button>
+                          ))}
+                          <input type="text" value={r ? r.comment : ''} onChange={(e) => handleSetAttendanceComment(ev.id, pl.id, e.target.value)} placeholder="ひとこと（任意）" className="flex-1 min-w-[120px] px-2 py-1 border border-gray-300 rounded-lg text-sm" />
+                        </div>
+                      );
+                    })}
+                    <div className="pt-2">
+                      <button onClick={() => handleApplyAttendanceToPlayers(ev)} className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-bold">この出欠を打順・守備の提案に反映する</button>
+                      <p className="text-xs text-gray-500 mt-1">反映すると、選手の参加ステータスがこの予定の出欠に置き換わり、打順・守備シフトの提案は「参加」の選手だけが対象になります。当日の出欠が決まったら押してください。</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          };
+          return (
+            <div className="space-y-4">
+              <h2 className="text-2xl font-bold text-gray-800">予定・出欠</h2>
+              <p className="text-sm text-gray-600">試合や練習の予定を作って、メンバーが出欠（参加／欠席／未定）を回答できます。出欠はチーム全員が入力・変更できます（ログイン時）。出欠が決まったら「提案に反映」で、その日の参加者だけを打順・守備の提案対象にできます。なお、通知や未回答への自動催促はこのWeb版にはありません。出欠の確認はこの画面でお願いします。</p>
+
+              <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
+                <h3 className="font-bold text-gray-800 mb-3">{editingEventId !== null ? '予定を編集する' : '予定を追加する'}</h3>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">日付</label>
+                    <input type="date" data-event-field="date" value={eventForm.date} onChange={(e) => setEventForm({ ...eventForm, date: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">開始時刻（任意）</label>
+                    <input type="time" data-event-field="time" value={eventForm.time} onChange={(e) => setEventForm({ ...eventForm, time: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">種類</label>
+                    <select data-event-field="type" value={eventForm.type} onChange={(e) => setEventForm({ ...eventForm, type: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg">
+                      {EVENT_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">タイトル</label>
+                    <input type="text" data-event-field="title" value={eventForm.title} onChange={(e) => setEventForm({ ...eventForm, title: e.target.value })} placeholder="例：○○クラブ戦" className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">場所（任意）</label>
+                    <input type="text" data-event-field="place" value={eventForm.place} onChange={(e) => setEventForm({ ...eventForm, place: e.target.value })} placeholder="例：○○河川敷グラウンド" className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">メモ（任意）</label>
+                    <input type="text" data-event-field="memo" value={eventForm.memo} onChange={(e) => setEventForm({ ...eventForm, memo: e.target.value })} placeholder="集合時間、持ち物など" className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+                  </div>
+                </div>
+                <div className="flex gap-2 mt-3">
+                  <button onClick={handleSaveEvent} className="bg-blue-500 text-white px-4 py-2 rounded-lg hover:bg-blue-600">{editingEventId !== null ? '予定を更新' : '予定を追加'}</button>
+                  {editingEventId !== null && <button onClick={() => { setEditingEventId(null); setEventForm(blankEventForm()); }} className="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded-lg">編集をやめる</button>}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {upcomingEvents.map(renderEventCard)}
+                {upcomingEvents.length === 0 && <div className="text-center py-8 text-gray-500 bg-white rounded-lg border border-gray-200">これからの予定はまだありません。次の試合や練習の予定を追加してみてください</div>}
+              </div>
+
+              {pastEvents.length > 0 && (
+                <>
+                  <h3 className="text-lg font-bold text-gray-700 pt-2">過去の予定</h3>
+                  <div className="space-y-3">
+                    {pastEvents.map(renderEventCard)}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })()}
 
         {activeTab === 'games' && (
           <div className="space-y-4">
