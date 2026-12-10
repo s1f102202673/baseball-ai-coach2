@@ -1386,7 +1386,7 @@ const BaseballAICoach = () => {
   // --- 守備隊形の提案（打者の左右・傾向と場面から／キー不要） ---
   const getFormation = () => {
     if (defenseScene === 'バント警戒場面') {
-      return { name: 'バント警戒', description: '一塁手・三塁手が大きく前進し、投手・捕手もバント処理に即応します。外野は浅めに構えます。', offsets: { '1B': { dx: -18, dy: 55 }, '3B': { dx: 18, dy: 55 }, '2B': { dx: 0, dy: 30 }, SS: { dx: 0, dy: 30 }, P: { dx: 0, dy: 15 }, LF: { dx: 0, dy: 12 }, CF: { dx: 0, dy: 12 }, RF: { dx: 0, dy: 12 } } };
+      return { name: 'バント警戒', description: '一塁手・三塁手が大きく前進し、投手・捕手もバント処理に即応します。外野は浅めに構えます。', offsets: { '1B': { dx: -18, dy: 55 }, '3B': { dx: 18, dy: 55 }, '2B': { dx: 0, dy: 30 }, SS: { dx: 0, dy: 30 }, P: { dx: 0, dy: 6 }, LF: { dx: 0, dy: 12 }, CF: { dx: 0, dy: 12 }, RF: { dx: 0, dy: 12 } } };
     }
     if (defenseScene === '三塁走者を背負う場面') {
       return { name: '前進守備', description: '内野が前進して本塁封殺を狙い、外野も浅めに構えて犠牲フライでの失点を防ぎます。', offsets: { '1B': { dx: -8, dy: 35 }, '3B': { dx: 8, dy: 35 }, '2B': { dx: 0, dy: 32 }, SS: { dx: 0, dy: 32 }, LF: { dx: 0, dy: 15 }, CF: { dx: 0, dy: 15 }, RF: { dx: 0, dy: 15 } } };
@@ -1787,8 +1787,8 @@ const BaseballAICoach = () => {
   ];
 
   const fieldPositionData = [
-    { pos: 'P', x: 200, y: 280, label: '投' },
-    { pos: 'C', x: 200, y: 330, label: '捕' },
+    { pos: 'P', x: 200, y: 268, label: '投' },
+    { pos: 'C', x: 200, y: 336, label: '捕' },
     { pos: '1B', x: 270, y: 260, label: '一' },
     { pos: '2B', x: 250, y: 200, label: '二' },
     { pos: '3B', x: 130, y: 260, label: '三' },
@@ -2567,7 +2567,7 @@ const BaseballAICoach = () => {
                       <circle
                         cx={position.x}
                         cy={position.y}
-                        r="30"
+                        r="28"
                         fill={dragOverKey === 'field-' + position.pos ? '#22c55e' : (fieldPositions[position.pos] ? '#3b82f6' : 'rgba(255,255,255,0.3)')}
                         stroke="#fff"
                         strokeWidth="2"
@@ -2576,7 +2576,7 @@ const BaseballAICoach = () => {
                         onDrop={() => handleDrop(position.pos)}
                         onClick={() => { if (suppressClickRef.current) return; if (fieldPositions[position.pos]) handleRemoveFromField(position.pos); }}
                       />
-                      <text x={position.x} y={position.y - 35} textAnchor="middle" fill="#fff" fontSize="12" fontWeight="bold">{position.label}</text>
+                      {!fieldPositions[position.pos] && <text x={position.x} y={position.y - 35} textAnchor="middle" fill="#fff" fontSize="12" fontWeight="bold">{position.label}</text>}
                       {fieldPositions[position.pos] ? (
                         <>
                           <text x={position.x} y={position.y} textAnchor="middle" fill="#fff" fontSize="11" fontWeight="bold">{fieldPositions[position.pos].name}</text>
