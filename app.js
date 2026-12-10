@@ -1915,7 +1915,7 @@ const BaseballAICoach = () => {
             </div>
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">AI機能（AI相談・戦略分析・AI自動配置）</label>
+                <label className="block text-sm font-medium text-gray-700 mb-2">AI機能（AI相談・AI自動配置）</label>
                 {aiAvailable ? (
                   <p className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">利用できます。AIはサーバー（Cloud Functions）経由で呼び出すため、APIキーの入力は不要です。</p>
                 ) : (
