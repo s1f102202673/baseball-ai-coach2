@@ -7,7 +7,6 @@ const makeIcon = (children) => ({ className }) => (
 const Send = makeIcon(<><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></>);
 const Settings = makeIcon(<><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /><circle cx="12" cy="12" r="3" /></>);
 const Users = makeIcon(<><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></>);
-const BarChart3 = makeIcon(<><path d="M3 3v18h18" /><path d="M18 17V9" /><path d="M13 17V5" /><path d="M8 17v-3" /></>);
 const Shield = makeIcon(<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />);
 const MessageSquare = makeIcon(<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />);
 const X = makeIcon(<><path d="M18 6 6 18" /><path d="m6 6 12 12" /></>);
@@ -566,25 +565,8 @@ const BaseballAICoach = () => {
   const dragInfoRef = useRef(null);
   const suppressClickRef = useRef(false);
 
-  const [strategyType, setStrategyType] = useState('機動力野球型');
-  const [situation, setSituation] = useState({
-    inning: 1,
-    outs: 0,
-    score_diff: 0,
-    runners: { first: false, second: false, third: false }
-  });
-
   const positions = ['P', 'C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF'];
   const grades = ['S', 'A', 'B', 'C', 'D'];
-  const strategyTypes = [
-    '機動力野球型',
-    '長打力重視型（パワー野球）',
-    'コンパクト野球型',
-    '出塁率重視型（セイバーメトリクス型）',
-    '相手対応型（メタ戦略）',
-    '役割特化型'
-  ];
-
   const normalizePlayer = (pl) => normalizePlayerData(pl);
   const eligiblePlayers = players.filter(pl => (pl.status || '参加') === '参加');
   // DH手動指定（UI形式 {playerId, mode:'auto'|'extra'|'F:<選手ID>'}）→ 計算用 {playerId, targetId, extra}
@@ -1797,37 +1779,6 @@ const BaseballAICoach = () => {
     setDraggedPlayer(null);
   };
 
-  const generateStrategy = async () => {
-    if (!aiAvailable) {
-      alert(AI_NOT_CONFIGURED_MESSAGE);
-      return;
-    }
-
-    setLoading(true);
-
-    const runnersText = Object.entries(situation.runners)
-      .filter(([_, on]) => on)
-      .map(([base]) => base === 'first' ? '一塁' : base === 'second' ? '二塁' : '三塁')
-      .join('、') || 'なし';
-
-    try {
-      const data = await callAiFunction('aiStrategy', {
-        strategyType,
-        situation: { inning: situation.inning, outs: situation.outs, scoreDiff: situation.score_diff, runnersText }
-      });
-      setMessages([{
-        role: 'assistant',
-        content: data.content || '（応答が空でした）'
-      }]);
-      setActiveTab('chat');
-    } catch (error) {
-      console.error('Error:', error);
-      alert(error && error.message && error.message.includes('AI未設定') ? AI_NOT_CONFIGURED_MESSAGE : '戦略生成に失敗しました');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const quickActions = [
     { label: '練習メニュー', prompt: '今週の練習メニューを提案してください' },
     { label: '守備シフト', prompt: '守備シフトを提案してください' },
@@ -1920,7 +1871,6 @@ const BaseballAICoach = () => {
                 { id: 'events', icon: CalendarDays, label: '予定' },
                 { id: 'defense', icon: Shield, label: '守備シフト' },
                 { id: 'games', icon: Trophy, label: '試合記録' },
-                { id: 'strategy', icon: BarChart3, label: '戦略分析' }
               ].map(tab => (
                 <button
                   key={tab.id}
@@ -2366,7 +2316,6 @@ const BaseballAICoach = () => {
             { id: 'events', icon: CalendarDays, label: '予定' },
             { id: 'defense', icon: Shield, label: '守備シフト' },
             { id: 'games', icon: Trophy, label: '試合記録' },
-            { id: 'strategy', icon: BarChart3, label: '戦略分析' }
           ].map(tab => (
             <button
               key={tab.id}
@@ -3008,72 +2957,6 @@ const BaseballAICoach = () => {
           </div>
         )}
 
-        {activeTab === 'strategy' && (
-          <div className="space-y-4">
-            <h2 className="text-2xl font-bold text-gray-800">戦略分析ダッシュボード</h2>
-            
-            <div className="bg-white rounded-lg p-6 shadow-sm border border-gray-200">
-              <h3 className="font-bold text-gray-800 mb-4">戦略タイプ選択</h3>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                {strategyTypes.map(type => (
-                  <button
-                    key={type}
-                    onClick={() => setStrategyType(type)}
-                    className={`p-3 rounded-lg text-sm font-medium ${strategyType === type ? 'bg-blue-500 text-white shadow-md' : 'bg-gray-50 text-gray-700 hover:bg-gray-100'}`}
-                  >
-                    {type}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="bg-white rounded-lg p-6 shadow-sm border border-gray-200">
-              <h3 className="font-bold text-gray-800 mb-4">試合状況</h3>
-              <div className="grid md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">イニング</label>
-                  <input type="number" min="1" max="12" value={situation.inning} onChange={(e) => setSituation({...situation, inning: parseInt(e.target.value)})} className="w-full px-4 py-2 border border-gray-300 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">アウトカウント</label>
-                  <div className="flex gap-2">
-                    {[0, 1, 2].map(out => (
-                      <button
-                        key={out}
-                        onClick={() => setSituation({...situation, outs: out})}
-                        className={`flex-1 py-2 rounded-lg font-bold ${situation.outs === out ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                      >
-                        {out}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">点差</label>
-                  <input type="number" value={situation.score_diff} onChange={(e) => setSituation({...situation, score_diff: parseInt(e.target.value)})} className="w-full px-4 py-2 border border-gray-300 rounded-lg" placeholder="正:リード 負:ビハインド" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">走者</label>
-                  <div className="flex gap-2">
-                    {['first', 'second', 'third'].map(base => (
-                      <button
-                        key={base}
-                        onClick={() => setSituation({...situation, runners: {...situation.runners, [base]: !situation.runners[base]}})}
-                        className={`flex-1 py-2 rounded-lg font-bold text-sm ${situation.runners[base] ? 'bg-orange-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                      >
-                        {base === 'first' ? '一塁' : base === 'second' ? '二塁' : '三塁'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <button onClick={generateStrategy} disabled={loading} className="w-full mt-6 bg-green-500 text-white py-3 rounded-lg hover:bg-green-600 disabled:opacity-50 font-bold">
-                {loading ? '生成中...' : '作戦提案を生成'}
-              </button>
-            </div>
-          </div>
-        )}
       </main>
 
       {activeTab === 'chat' && (
