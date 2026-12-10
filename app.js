@@ -2407,7 +2407,7 @@ const BaseballAICoach = () => {
                         <span className={`px-2 py-1 text-xs rounded whitespace-nowrap ${player.status === '欠席' ? 'bg-red-100 text-red-700' : player.status === '未定' ? 'bg-yellow-100 text-yellow-700' : 'bg-green-100 text-green-700'}`}>{player.status || '参加'}</span>
                         <span className="text-sm text-gray-600 whitespace-nowrap">{player.throwing}投{player.batting}打</span>
                       </div>
-                      <div className="grid grid-cols-5 gap-2 sm:gap-3 text-sm">
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
                         <div className="whitespace-nowrap"><span className="text-gray-500">俊敏性</span><span className="ml-1 sm:ml-2 font-bold text-blue-600">{player.speed}</span></div>
                         <div className="whitespace-nowrap"><span className="text-gray-500">長打力</span><span className="ml-1 sm:ml-2 font-bold text-blue-600">{player.power}</span></div>
                         <div className="whitespace-nowrap"><span className="text-gray-500">ミート</span><span className="ml-1 sm:ml-2 font-bold text-blue-600">{player.contact}</span></div>
