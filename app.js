@@ -150,6 +150,43 @@ const computeOpponentStats = (games) => {
   return Object.keys(map).map(k => map[k]).sort((a, b) => b.games - a.games);
 };
 
+// --- 成績グラフ用（既存の computePlayerStats の結果だけを使い、計算は二重に持たない） ---
+const GRAPH_TOP_N = 10;
+
+// 選手別の打撃グラフ行：打数がある選手だけをOPS順に並べる（同値は打率→打数の順）
+const buildBattingChartRows = (statsByPlayer, players, limit) => {
+  const n = (limit === undefined || limit === null) ? GRAPH_TOP_N : limit;
+  const rows = (players || []).map(pl => {
+    const st = (statsByPlayer || {})[pl.id];
+    if (!st || st.ab <= 0) return null;
+    return { playerId: pl.id, name: pl.name, avg: st.avg, ops: st.ops, ab: st.ab, h: st.h, hr: st.hr, rbi: st.rbi, games: st.games };
+  }).filter(Boolean);
+  rows.sort((a, b) => (b.ops - a.ops) || (b.avg - a.avg) || (b.ab - a.ab));
+  return { rows: rows.slice(0, n), total: rows.length };
+};
+
+// チーム得点の推移：日付順（日付なしは末尾）に並べた試合ごとの得点
+const buildRunsTrendSeries = (games) => {
+  const list = (games || []).map((g, i) => ({
+    idx: i, date: (g && g.date) || '', opponent: (g && g.opponent) || '（相手未入力）',
+    ourScore: numOr0(g && g.ourScore), oppScore: numOr0(g && g.oppScore),
+    result: gameResultLabel(g)
+  }));
+  list.sort((a, b) => {
+    if (!a.date && !b.date) return a.idx - b.idx;
+    if (!a.date) return 1;
+    if (!b.date) return -1;
+    return a.date < b.date ? -1 : a.date > b.date ? 1 : a.idx - b.idx;
+  });
+  return list;
+};
+
+// グラフの棒の長さ（％）：上限で割って100に丸め、0未満・上限超えを防ぐ
+const barPct = (value, max) => {
+  if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return 0;
+  return Math.max(0, Math.min(100, (value / max) * 100));
+};
+
 // --- デジタルスコアブック（打席単位の記録／イベント列から状態と成績を再計算する） ---
 const SB_RESULTS = [
   { key: '1B', label: '安打', outs: 0 },
@@ -479,8 +516,90 @@ const deserializeField = (map, players) => {
 };
 
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildInviteLink, parseInviteCodeFromUrl, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot, normalizeEvent, summarizeEventResponses, EVENT_TYPES, ATTENDANCE_STATUSES };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildInviteLink, parseInviteCodeFromUrl, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot, normalizeEvent, summarizeEventResponses, EVENT_TYPES, ATTENDANCE_STATUSES, buildBattingChartRows, buildRunsTrendSeries, barPct, GRAPH_TOP_N };
 }
+
+// 選手別の打率・OPS棒グラフ（divの棒だけ、外部ライブラリなし。タップで内訳を開く）
+const BattingChart = ({ rows, total, selectedId, onSelect }) => {
+  if (!rows || rows.length === 0) {
+    return <p className="text-sm text-gray-500">まだ打撃の記録がありません。試合記録で個人結果を入力すると、ここに打率・OPSのグラフが出ます。</p>;
+  }
+  const avgMax = Math.max(0.4, ...rows.map(r => r.avg));
+  const opsMax = Math.max(1, ...rows.map(r => r.ops));
+  return (
+    <div>
+      <div className="space-y-3">
+        {rows.map(r => {
+          const open = selectedId === r.playerId;
+          return (
+            <button key={r.playerId} type="button" onClick={() => onSelect(open ? null : r.playerId)} className={`block w-full text-left rounded-lg border px-3 py-2 ${open ? 'border-blue-400 bg-blue-50' : 'border-gray-200 bg-white'}`} data-chart-player={r.playerId}>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-bold text-sm text-gray-800">{r.name}</span>
+                <span className="text-xs text-gray-500">{r.ab}打数{r.h}安打</span>
+              </div>
+              <div className="mt-1.5 space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="w-8 shrink-0 text-xs text-gray-600">打率</span>
+                  <div className="flex-1 h-3 bg-gray-100 rounded"><div className="h-3 bg-blue-500 rounded" style={{ width: barPct(r.avg, avgMax) + '%' }} /></div>
+                  <span className="w-12 shrink-0 text-right text-xs font-bold text-gray-800">{fmtRate(r.avg)}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-8 shrink-0 text-xs text-gray-600">OPS</span>
+                  <div className="flex-1 h-3 bg-gray-100 rounded"><div className="h-3 bg-green-500 rounded" style={{ width: barPct(r.ops, opsMax) + '%' }} /></div>
+                  <span className="w-12 shrink-0 text-right text-xs font-bold text-gray-800">{fmtRate(r.ops)}</span>
+                </div>
+              </div>
+              {open && <p className="mt-1.5 text-xs text-gray-600">通算{r.games}試合：{r.ab}打数{r.h}安打・本塁打{r.hr}・打点{r.rbi}／打率{fmtRate(r.avg)}・OPS{fmtRate(r.ops)}</p>}
+            </button>
+          );
+        })}
+      </div>
+      {total > rows.length && <p className="text-xs text-gray-500 mt-2">上位{rows.length}人を表示（全{total}人）</p>}
+    </div>
+  );
+};
+
+// 試合ごとのチーム得点の推移（SVGの折れ線、外部ライブラリなし。点をタップでその試合の得点を表示）
+const RunsTrendChart = ({ series, selectedIdx, onSelect }) => {
+  if (!series || series.length === 0) {
+    return <p className="text-sm text-gray-500">まだ試合記録がありません。試合を追加すると、ここにチーム得点の推移が出ます。</p>;
+  }
+  const W = 320, H = 150, PL = 26, PR = 8, PT = 10, PB = 22;
+  const maxRun = Math.max(5, ...series.map(s => Math.max(s.ourScore, s.oppScore)));
+  const x = (i) => series.length === 1 ? W / 2 : PL + (i * (W - PL - PR)) / (series.length - 1);
+  const y = (v) => PT + (H - PT - PB) * (1 - v / maxRun);
+  const line = (key) => series.map((s, i) => (i === 0 ? 'M' : 'L') + x(i).toFixed(1) + ' ' + y(s[key]).toFixed(1)).join(' ');
+  const label = (s) => s.date ? s.date.slice(5).replace('-', '/') : '未入力';
+  const sel = (selectedIdx === null || selectedIdx === undefined) ? null : series[selectedIdx];
+  return (
+    <div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="試合ごとのチーム得点の推移グラフ">
+        {[0, 0.5, 1].map(f => (
+          <g key={f}>
+            <line x1={PL} y1={y(maxRun * f)} x2={W - PR} y2={y(maxRun * f)} stroke="#e5e7eb" strokeWidth="1" />
+            <text x={PL - 4} y={y(maxRun * f) + 3} textAnchor="end" fontSize="9" fill="#9ca3af">{Math.round(maxRun * f)}</text>
+          </g>
+        ))}
+        <polyline points={line('oppScore')} fill="none" stroke="#93c5fd" strokeWidth="2" />
+        <polyline points={line('ourScore')} fill="none" stroke="#ef4444" strokeWidth="2" />
+        {series.map((s, i) => (
+          <g key={i}>
+            <circle cx={x(i)} cy={y(s.oppScore)} r="4" fill="#3b82f6" />
+            <circle cx={x(i)} cy={y(s.ourScore)} r="4" fill="#ef4444" />
+            <circle cx={x(i)} cy={y(s.ourScore)} r="14" fill="transparent" onClick={() => onSelect(selectedIdx === i ? null : i)} data-trend-point={i} style={{ cursor: 'pointer' }} />
+            <text x={x(i)} y={H - 6} textAnchor={i === 0 ? 'start' : i === series.length - 1 ? 'end' : 'middle'} fontSize="9" fill="#6b7280">{label(s)}</text>
+          </g>
+        ))}
+      </svg>
+      <div className="flex gap-4 text-xs text-gray-600 mt-1">
+        <span><span className="inline-block w-3 h-1 bg-red-500 align-middle mr-1" />自チーム得点</span>
+        <span><span className="inline-block w-3 h-1 bg-blue-400 align-middle mr-1" />相手得点</span>
+      </div>
+      {series.length === 1 && <p className="text-xs text-gray-500 mt-1">まだ1試合だけなので線にはなっていません。試合を重ねると推移が見えてきます。</p>}
+      {sel && <p className="text-sm text-gray-700 mt-2 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">{sel.date || '日付未入力'} vs {sel.opponent}：{sel.ourScore} - {sel.oppScore}（{sel.result}）</p>}
+    </div>
+  );
+};
 
 const BaseballAICoach = () => {
   const [messages, setMessages] = useState([
@@ -541,6 +660,8 @@ const BaseballAICoach = () => {
   const [expandedEventId, setExpandedEventId] = useState(null);
   const [expandedGameId, setExpandedGameId] = useState(null);
   const [snapshotGameId, setSnapshotGameId] = useState(null);
+  const [chartPlayerId, setChartPlayerId] = useState(null);
+  const [trendIdx, setTrendIdx] = useState(null);
   const [sbGameId, setSbGameId] = useState(null);
   const [sbRunsDraft, setSbRunsDraft] = useState(0);
   const [sbSetup, setSbSetup] = useState({ weBatFirst: false, pitcherId: '' });
@@ -605,6 +726,8 @@ const BaseballAICoach = () => {
   });
   const statsByPlayer = computePlayerStats(games);
   const opponentStats = computeOpponentStats(games);
+  const battingChart = buildBattingChartRows(statsByPlayer, players);
+  const runsTrend = buildRunsTrendSeries(games);
   const STATS_MIN_AB = 10;
   const statsAdjustmentFor = (pl) => {
     const st = statsByPlayer[pl.id];
@@ -3144,6 +3267,16 @@ const BaseballAICoach = () => {
                 </ul>
               )}
               <p className="text-xs text-gray-500 mt-2">出塁率は（安打＋四球）／（打数＋四球）、OPSは出塁率＋長打率の目安です。通算10打数以上の選手は、打順AI提案で能力値と実績を半々で見て並べ替えます。</p>
+            </div>
+
+            <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
+              <h3 className="font-bold text-gray-800 mb-2">成績グラフ</h3>
+              <h4 className="text-sm font-bold text-gray-700 mb-2">選手別の打率・OPS（OPSの高い順）</h4>
+              <BattingChart rows={battingChart.rows} total={battingChart.total} selectedId={chartPlayerId} onSelect={setChartPlayerId} />
+              <p className="text-xs text-gray-500 mt-2">打率は安打÷打数、OPSは出塁率＋長打率で「打つ力の総合的な目安」です。選手の行をタップすると通算の内訳が出ます。</p>
+              <h4 className="text-sm font-bold text-gray-700 mt-5 mb-2">チーム得点の推移（試合ごと）</h4>
+              <RunsTrendChart series={runsTrend} selectedIdx={trendIdx} onSelect={setTrendIdx} />
+              <p className="text-xs text-gray-500 mt-2">赤が自チーム、青が相手の得点です。グラフの点をタップすると、その試合の相手とスコアが出ます。</p>
             </div>
 
             <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
