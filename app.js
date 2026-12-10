@@ -351,6 +351,26 @@ const generateInviteCode = (rng) => {
   return code;
 };
 
+// 招待リンクの生成・読み取り（純粋関数）：リンクは https://baseball-ai-coach2.web.app/?invite=XXXXXXXX
+// origin は表示中のサイト（本番では web.app、ローカル確認では localhost）を使う
+const buildInviteLink = (code, origin) => {
+  const c = String(code || '').trim().toUpperCase();
+  if (!c) return '';
+  let o = origin;
+  if (!o && typeof window !== 'undefined' && window.location && window.location.origin) o = window.location.origin;
+  if (!o) o = 'https://baseball-ai-coach2.web.app';
+  return String(o).replace(/\/+$/, '') + '/?invite=' + encodeURIComponent(c);
+};
+const parseInviteCodeFromUrl = (url) => {
+  try {
+    const u = new URL(String(url || ''), 'http://localhost/');
+    const v = u.searchParams.get('invite');
+    if (v === null || v === undefined) return null;
+    const code = String(v).trim().toUpperCase();
+    return code || null;
+  } catch (e) { return null; }
+};
+
 const normalizePlayerData = (pl) => ({
   ...pl,
   subPositions: Array.isArray(pl && pl.subPositions) ? pl.subPositions.filter(sp => sp !== pl.position) : [],
@@ -459,7 +479,7 @@ const deserializeField = (map, players) => {
 };
 
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot, normalizeEvent, summarizeEventResponses, EVENT_TYPES, ATTENDANCE_STATUSES };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildInviteLink, parseInviteCodeFromUrl, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot, normalizeEvent, summarizeEventResponses, EVENT_TYPES, ATTENDANCE_STATUSES };
 }
 
 const BaseballAICoach = () => {
@@ -547,6 +567,15 @@ const BaseballAICoach = () => {
   const [teamFormName, setTeamFormName] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [teamError, setTeamError] = useState('');
+  // 招待リンク（?invite=コード）からの参加
+  const [pendingInviteCode, setPendingInviteCode] = useState(null);
+  const [inviteConfirm, setInviteConfirm] = useState(null);
+  const [inviteError, setInviteError] = useState('');
+  const [inviteNotice, setInviteNotice] = useState('');
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const inviteLinkInputRef = useRef(null);
+  const inviteResolvingRef = useRef(null);
   const fbDbRef = useRef(null);
   const fbAuthRef = useRef(null);
   const storageModeRef = useRef('local');
@@ -714,6 +743,75 @@ const BaseballAICoach = () => {
     });
     return () => { try { unsub(); } catch (e) {} };
   }, [fbEnabled]);
+
+  // 招待リンク（?invite=コード）の受け取り：URLから取り出して state と sessionStorage に保持し、URLからは消す
+  // （再読み込みでの再参加を防ぐ。ログイン途中で再読み込みしても sessionStorage から復帰できる）
+  useEffect(() => {
+    let code = null;
+    try { code = parseInviteCodeFromUrl(window.location.href); } catch (e) {}
+    if (!code) {
+      try {
+        const saved = sessionStorage.getItem('baseball_pending_invite');
+        if (saved) code = String(saved).trim().toUpperCase() || null;
+      } catch (e) {}
+    }
+    if (!code) return;
+    setPendingInviteCode(code);
+    try { sessionStorage.setItem('baseball_pending_invite', code); } catch (e) {}
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.delete('invite');
+      window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+    } catch (e) {}
+  }, []);
+
+  // 招待リンクの解決：未ログインならログイン画面を開き、ログイン済みならチーム名を確認して参加確認を出す
+  // （勝手に参加させない。コードが無効な場合はその旨を表示する）
+  useEffect(() => {
+    if (!pendingInviteCode) return;
+    if (!fbEnabled) {
+      setInviteError('招待リンクを使うには、インターネットに接続した状態で開き直してください。');
+      clearPendingInvite();
+      return;
+    }
+    if (!fbUser) { setShowAuthModal(true); setAuthMode('login'); return; }
+    setShowAuthModal(false);
+    if (inviteConfirm && inviteConfirm.code === pendingInviteCode) return;
+    if (inviteResolvingRef.current === pendingInviteCode) return;
+    inviteResolvingRef.current = pendingInviteCode;
+    (async () => {
+      const db = fbDbRef.current;
+      if (!db) { inviteResolvingRef.current = null; return; }
+      try {
+        const codeSnap = await db.collection('inviteCodes').doc(pendingInviteCode).get();
+        if (!codeSnap.exists) {
+          setInviteError('招待リンクが無効です。リンクが間違っているか、招待コードが再発行されて古くなっています。チームのオーナーに新しいリンクをもらってください。');
+          clearPendingInvite();
+          return;
+        }
+        const teamId = codeSnap.data().teamId;
+        let teamName = 'チーム';
+        try {
+          const tSnap = await db.collection('teams').doc(teamId).get();
+          if (tSnap.exists && tSnap.data().name) teamName = tSnap.data().name;
+        } catch (e) {}
+        try {
+          const mSnap = await db.collection('teams').doc(teamId).collection('members').doc(fbUser.uid).get();
+          if (mSnap.exists) {
+            setInviteNotice('すでにチーム「' + teamName + '」に参加しています。');
+            clearPendingInvite();
+            return;
+          }
+        } catch (e) {}
+        setInviteConfirm({ code: pendingInviteCode, teamId, teamName });
+      } catch (e) {
+        setInviteError('招待リンクの確認に失敗しました。通信状況を確認して、もう一度リンクを開いてください。');
+        clearPendingInvite();
+      } finally {
+        inviteResolvingRef.current = null;
+      }
+    })();
+  }, [fbUser, pendingInviteCode, fbEnabled]);
 
   useEffect(() => {
     try { if (currentTeamId) localStorage.setItem('baseball_current_team', currentTeamId); } catch (e) {}
@@ -931,23 +1029,99 @@ const BaseballAICoach = () => {
     } catch (e) { setTeamError('チームの作成に失敗しました：' + (e.message || e)); }
   };
 
-  const handleJoinTeam = async () => {
+  // 招待コードでチームに参加する（手入力参加と招待リンク参加の共通処理）。
+  // すでに参加済みでも merge / arrayUnion のためエラーにならない。
+  // 戻り値 { ok: true, teamId } / { ok: false, error }
+  const joinTeamByCode = async (rawCode) => {
     const db = fbDbRef.current;
     const user = fbUser;
-    if (!db || !user) return;
-    const code = joinCode.trim().toUpperCase();
-    if (!code) { setTeamError('招待コードを入力してください'); return; }
+    if (!db || !user) return { ok: false, error: 'ログインしてから参加してください' };
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!code) return { ok: false, error: '招待コードを入力してください' };
     setTeamError('');
     try {
       const codeSnap = await db.collection('inviteCodes').doc(code).get();
-      if (!codeSnap.exists) { setTeamError('招待コードが見つかりませんでした'); return; }
+      if (!codeSnap.exists) return { ok: false, error: '招待コードが見つかりませんでした' };
       const teamId = codeSnap.data().teamId;
       await db.collection('teams').doc(teamId).collection('members').doc(user.uid).set({ role: 'member', joinedAt: Date.now() }, { merge: true });
       await db.collection('users').doc(user.uid).update({ teams: window.firebase.firestore.FieldValue.arrayUnion(teamId) });
       await loadUserTeams(user);
       setCurrentTeamId(teamId);
-      setJoinCode('');
-    } catch (e) { setTeamError('参加に失敗しました：' + (e.message || e)); }
+      return { ok: true, teamId };
+    } catch (e) { return { ok: false, error: '参加に失敗しました：' + (e.message || e) }; }
+  };
+
+  const handleJoinTeam = async () => {
+    const code = joinCode.trim().toUpperCase();
+    if (!code) { setTeamError('招待コードを入力してください'); return; }
+    const res = await joinTeamByCode(code);
+    if (res.ok) setJoinCode('');
+    else setTeamError(res.error || '参加に失敗しました');
+  };
+
+  // 招待リンクをコピーする（clipboard が使えない環境では input 選択＋execCommand にフォールバック）
+  const handleCopyInviteLink = async () => {
+    if (!currentTeam || !currentTeam.inviteCode) return;
+    const link = buildInviteLink(currentTeam.inviteCode);
+    if (!link) return;
+    let ok = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(link);
+        ok = true;
+      }
+    } catch (e) {}
+    if (!ok) {
+      try {
+        const el = inviteLinkInputRef.current;
+        if (el) { el.focus(); el.select(); ok = document.execCommand('copy'); }
+      } catch (e) {}
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = link;
+        ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus(); ta.select();
+        ok = document.execCommand('copy');
+        ta.remove();
+      } catch (e) {}
+    }
+    if (ok) {
+      setInviteCopied(true);
+      setTimeout(() => setInviteCopied(false), 3000);
+    } else {
+      setTeamError('コピーできませんでした。リンクを長押ししてコピーしてください');
+    }
+  };
+
+  const clearPendingInvite = () => {
+    setPendingInviteCode(null);
+    try { sessionStorage.removeItem('baseball_pending_invite'); } catch (e) {}
+  };
+
+  const handleConfirmInviteJoin = async () => {
+    if (!inviteConfirm || inviteBusy) return;
+    setInviteBusy(true);
+    const teamName = inviteConfirm.teamName;
+    const res = await joinTeamByCode(inviteConfirm.code);
+    setInviteBusy(false);
+    if (res.ok) {
+      setInviteConfirm(null);
+      clearPendingInvite();
+      setShowTeamModal(true);
+    } else {
+      setInviteConfirm(null);
+      clearPendingInvite();
+      setTeamError(res.error || '参加に失敗しました');
+      setShowTeamModal(true);
+    }
+  };
+
+  const handleCancelInviteJoin = () => {
+    setInviteConfirm(null);
+    clearPendingInvite();
   };
 
   const handleRegenerateInvite = async () => {
@@ -959,6 +1133,7 @@ const BaseballAICoach = () => {
       await db.collection('inviteCodes').doc(newCode).set({ teamId: currentTeam.id });
       await db.collection('teams').doc(currentTeam.id).update({ inviteCode: newCode });
       setFbTeams(prev => prev.map(tm => tm.id === currentTeam.id ? { ...tm, inviteCode: newCode } : tm));
+      setInviteCopied(false);
     } catch (e) { setTeamError('招待コードの再発行に失敗しました：' + (e.message || e)); }
   };
 
@@ -1953,6 +2128,9 @@ const BaseballAICoach = () => {
               <button onClick={() => { setAuthMode('login'); setAuthError(''); setAuthInfo(''); }} className={`flex-1 py-2 rounded-lg font-bold ${authMode === 'login' ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>ログイン</button>
               <button onClick={() => { setAuthMode('register'); setAuthError(''); setAuthInfo(''); }} className={`flex-1 py-2 rounded-lg font-bold ${authMode === 'register' ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>新規登録</button>
             </div>
+            {pendingInviteCode && (
+              <p className="text-sm text-blue-700 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 mb-3">招待リンクから来ました。ログインすると、チームへの参加確認が表示されます。</p>
+            )}
             <div className="space-y-3">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">メールアドレス</label>
@@ -2001,6 +2179,12 @@ const BaseballAICoach = () => {
                         <span className="font-mono font-bold text-lg tracking-widest bg-white border border-gray-300 rounded-lg px-3 py-1">{currentTeam.inviteCode || '----'}</span>
                         <button onClick={handleRegenerateInvite} className="px-3 py-1.5 text-sm bg-white border border-gray-300 hover:bg-gray-50 rounded-lg">再発行</button>
                       </div>
+                      <p className="text-xs text-gray-600 mt-3">招待リンク（リンクをLINEなどに貼るだけで参加できます）</p>
+                      <div className="flex items-center gap-2 mt-1">
+                        <input ref={inviteLinkInputRef} readOnly value={buildInviteLink(currentTeam.inviteCode)} data-invite-link="link" onFocus={(e) => e.target.select()} className="flex-1 min-w-0 px-3 py-2 text-xs bg-white border border-gray-300 rounded-lg truncate" />
+                        <button onClick={handleCopyInviteLink} data-invite-copy="copy" className="px-4 py-2.5 bg-green-500 text-white text-sm font-bold rounded-lg hover:bg-green-600 whitespace-nowrap min-h-[44px]">招待リンクをコピー</button>
+                      </div>
+                      {inviteCopied && <p className="text-sm text-green-700 mt-1">コピーしました</p>}
                     </div>
                   ) : (
                     <p className="text-xs text-gray-500">招待コードの確認・再発行はオーナーのみ可能です。</p>
@@ -2030,6 +2214,30 @@ const BaseballAICoach = () => {
 
               {teamError && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{teamError}</p>}
             </div>
+          </div>
+        </div>
+      )}
+
+      {inviteConfirm && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 modal-panel">
+            <h2 className="text-xl font-bold text-gray-800 mb-3">チームへの招待</h2>
+            <p className="text-sm text-gray-700 mb-1">チーム「<span className="font-bold">{inviteConfirm.teamName}</span>」に参加しますか？</p>
+            <p className="text-xs text-gray-500 mb-4">参加すると、このチームの選手・試合・予定をメンバーと共有できます。</p>
+            <div className="flex gap-2">
+              <button onClick={handleConfirmInviteJoin} disabled={inviteBusy} data-invite-confirm="join" className="flex-1 py-3 bg-green-500 text-white font-bold rounded-lg hover:bg-green-600 disabled:opacity-50 min-h-[44px]">{inviteBusy ? '参加中...' : '参加する'}</button>
+              <button onClick={handleCancelInviteJoin} disabled={inviteBusy} data-invite-confirm="cancel" className="flex-1 py-3 bg-gray-100 text-gray-700 font-bold rounded-lg hover:bg-gray-200 disabled:opacity-50 min-h-[44px]">キャンセル</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(inviteError || inviteNotice) && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 modal-panel">
+            <h2 className="text-xl font-bold text-gray-800 mb-3">{inviteError ? '招待リンクが無効です' : 'お知らせ'}</h2>
+            <p className="text-sm text-gray-700 mb-4">{inviteError || inviteNotice}</p>
+            <button onClick={() => { setInviteError(''); setInviteNotice(''); }} data-invite-message="close" className="w-full py-3 bg-blue-500 text-white font-bold rounded-lg hover:bg-blue-600 min-h-[44px]">閉じる</button>
           </div>
         </div>
       )}
