@@ -515,8 +515,243 @@ const deserializeField = (map, players) => {
   return out;
 };
 
+// --- データ分析 Phase A（既存データだけ：選手マップとチーム傾向） ---
+const MAP_MIN_AB = 10; // 打者マップで濃く表示する下限（打数）
+const MAP_MIN_IP = 3; // 投手マップで濃く表示する下限（投球回）
+const MAP_MIN_BF = 10; // 被出塁率マップで濃く表示する下限（対戦打者数）
+
+// 打者マップ用の点：打数がある選手全員（規定未満は qualified=false で薄く表示する）
+const buildBatterMapPoints = (statsByPlayer, players) => {
+  const points = (players || []).map(pl => {
+    const st = (statsByPlayer || {})[pl.id];
+    if (!st || st.ab <= 0) return null;
+    const pa = st.ab + st.bb;
+    return {
+      playerId: pl.id, name: pl.name, ab: st.ab, pa,
+      avg: st.avg, slg: st.slg, obp: st.obp,
+      bbRate: pa > 0 ? round3(st.bb / pa) : 0,
+      qualified: st.ab >= MAP_MIN_AB
+    };
+  }).filter(Boolean);
+  return { points, qualifiedCount: points.filter(p => p.qualified).length };
+};
+
+// 投手マップ用の点（防御率・9回あたり奪三振）：投球回がある選手全員
+const buildPitcherMapPoints = (statsByPlayer, players) => {
+  const points = (players || []).map(pl => {
+    const st = (statsByPlayer || {})[pl.id];
+    if (!st || st.ip <= 0) return null;
+    return {
+      playerId: pl.id, name: pl.name, ip: st.ip, er: st.er, so: st.so,
+      era: st.era,
+      k9: Math.round((st.so * 9 / st.ip) * 100) / 100,
+      qualified: st.ip >= MAP_MIN_IP
+    };
+  }).filter(Boolean);
+  return { points, qualifiedCount: points.filter(p => p.qualified).length };
+};
+
+// 投手の被出塁率・与四球率：集計済み成績（ip/er/so）には無いので、スコアブックの相手打席から導出する
+const buildPitcherOnBasePoints = (games, players) => {
+  const byPitcher = {};
+  let gamesUsed = 0;
+  (games || []).forEach(g => {
+    const sb = g && g.scorebook;
+    if (!sb || !Array.isArray(sb.events)) return;
+    let pitcher = sb.pitcherId;
+    let used = false;
+    sb.events.forEach(ev => {
+      if (!ev) return;
+      if (ev.type === 'pitcher') { pitcher = ev.pitcherId; return; }
+      if (ev.type !== 'atbat' || ev.side !== 'them') return;
+      const pid = (ev.pitcherId !== undefined && ev.pitcherId !== null) ? ev.pitcherId : pitcher;
+      if (pid === null || pid === undefined) return;
+      used = true;
+      if (!byPitcher[pid]) byPitcher[pid] = { playerId: pid, bf: 0, ab: 0, hits: 0, bb: 0 };
+      const p = byPitcher[pid];
+      p.bf += 1;
+      if (!SB_NO_AB.includes(ev.result)) p.ab += 1;
+      if (['1B', '2B', '3B', 'HR'].includes(ev.result)) p.hits += 1;
+      if (ev.result === 'BB') p.bb += 1;
+    });
+    if (used) gamesUsed += 1;
+  });
+  const nameOf = {};
+  (players || []).forEach(pl => { nameOf[pl.id] = pl.name; });
+  const points = Object.values(byPitcher).map(p => {
+    const denom = p.ab + p.bb;
+    return {
+      playerId: p.playerId, name: nameOf[p.playerId] || '（削除済みの選手）',
+      bf: p.bf, hits: p.hits, bb: p.bb,
+      obpAgainst: denom > 0 ? round3((p.hits + p.bb) / denom) : 0,
+      bbRateAgainst: p.bf > 0 ? round3(p.bb / p.bf) : 0,
+      qualified: p.bf >= MAP_MIN_BF
+    };
+  });
+  return { points, qualifiedCount: points.filter(p => p.qualified).length, gamesUsed };
+};
+
+// チーム傾向：3失点以内に抑えた試合／4得点以上した試合の勝敗と勝率（勝率は引き分けを除く）
+const buildTeamTendency = (games) => {
+  const list = games || [];
+  const tally = (pred) => {
+    const t = { games: 0, wins: 0, losses: 0, draws: 0, winRate: null };
+    list.forEach(g => {
+      if (!pred(g)) return;
+      t.games += 1;
+      if (g.ourScore > g.oppScore) t.wins += 1;
+      else if (g.ourScore < g.oppScore) t.losses += 1;
+      else t.draws += 1;
+    });
+    const decided = t.wins + t.losses;
+    t.winRate = decided > 0 ? round3(t.wins / decided) : null;
+    return t;
+  };
+  return {
+    games: list.length,
+    lowRunsAgainst: tally(g => numOr0(g && g.oppScore) <= 3),
+    highRunsFor: tally(g => numOr0(g && g.ourScore) >= 4)
+  };
+};
+
+// 先頭打者の出塁と失点：スコアブックの守備イニング（相手の攻撃）ごとに集計する
+const SB_REACHED = ['1B', '2B', '3B', 'HR', 'BB', 'E'];
+const buildLeadoffStats = (games) => {
+  const blank = () => ({ innings: 0, runs: 0, scoredInnings: 0, batters: 0 });
+  const reached = blank(), retired = blank();
+  let gamesUsed = 0;
+  (games || []).forEach(g => {
+    const sb = g && g.scorebook;
+    if (!sb || !Array.isArray(sb.events)) return;
+    const halves = {};
+    const order = [];
+    let used = false;
+    sb.events.forEach(ev => {
+      if (!ev) return;
+      const isThemAtBat = ev.type === 'atbat' && ev.side === 'them';
+      const isThemRunner = ev.type === 'runnerplay' && ev.side === 'them';
+      if (!isThemAtBat && !isThemRunner) return;
+      used = true;
+      const key = ev.inning + '|' + ev.half;
+      if (!halves[key]) { halves[key] = { batters: 0, outs: 0, runs: 0, leadoffResult: null }; order.push(key); }
+      const h = halves[key];
+      h.runs += numOr0(ev.runs);
+      if (isThemAtBat) {
+        if (h.batters === 0) h.leadoffResult = ev.result;
+        h.batters += 1;
+        h.outs += sbResultDef(ev.result).outs;
+      } else if (ev.play === 'CS' || ev.play === 'PO') {
+        h.outs += 1;
+      }
+    });
+    if (used) gamesUsed += 1;
+    order.forEach((key, i) => {
+      const h = halves[key];
+      // 記録途中のイニングは数えない（3アウト到達・次の守備イニングあり・試合終了のいずれか）
+      const ended = h.outs >= 3 || i < order.length - 1 || !!sb.finished;
+      if (!ended || h.batters === 0) return;
+      const t = SB_REACHED.includes(h.leadoffResult) ? reached : retired;
+      t.innings += 1;
+      t.runs += h.runs;
+      t.batters += h.batters;
+      if (h.runs > 0) t.scoredInnings += 1;
+    });
+  });
+  const finish = (t) => ({
+    ...t,
+    scoredRate: t.innings > 0 ? round3(t.scoredInnings / t.innings) : null,
+    avgRuns: t.innings > 0 ? Math.round((t.runs / t.innings) * 100) / 100 : null,
+    avgBatters: t.innings > 0 ? Math.round((t.batters / t.innings) * 100) / 100 : null
+  });
+  return { gamesUsed, reached: finish(reached), retired: finish(retired) };
+};
+
+// 散布図の座標と選手名ラベルの配置（点とラベルの重なりを避ける）
+// points: [{ x, y, name, qualified }]、opts: { width, height, invertX, invertY, minSpanX, minSpanY }
+const layoutScatter = (points, opts) => {
+  const o = opts || {};
+  const W = o.width || 320, H = o.height || 230;
+  const PL = 36, PR = 16, PT = 18, PB = 32;
+  const plot = { left: PL, right: W - PR, top: PT, bottom: H - PB };
+  const list = points || [];
+  if (list.length === 0) return { width: W, height: H, plot, items: [], xTicks: [], yTicks: [], xMidPx: null, yMidPx: null };
+  const domain = (vals, minSpan) => {
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi - lo < minSpan) { const c = (lo + hi) / 2; lo = c - minSpan / 2; hi = c + minSpan / 2; }
+    const pad = (hi - lo) * 0.14;
+    return [lo - pad, hi + pad];
+  };
+  const [xLo, xHi] = domain(list.map(p => p.x), o.minSpanX || 0.1);
+  const [yLo, yHi] = domain(list.map(p => p.y), o.minSpanY || 0.1);
+  const sx = (v) => {
+    const f = (v - xLo) / (xHi - xLo);
+    return plot.left + (o.invertX ? 1 - f : f) * (plot.right - plot.left);
+  };
+  const sy = (v) => {
+    const f = (v - yLo) / (yHi - yLo);
+    return plot.top + (o.invertY ? f : 1 - f) * (plot.bottom - plot.top);
+  };
+  const median = (vals) => {
+    const s = [...vals].sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  };
+  const qualified = list.filter(p => p.qualified);
+  const base = qualified.length >= 2 ? qualified : list;
+  const xMidPx = sx(median(base.map(p => p.x)));
+  const yMidPx = sy(median(base.map(p => p.y)));
+  const ticks = (lo, hi, scale) => [0, 0.5, 1].map(f => ({ value: lo + (hi - lo) * f, px: scale(lo + (hi - lo) * f) }));
+
+  // 点の座標（ほぼ同じ位置の点は少しずらして重ねない）
+  const placedPts = [];
+  const items = list.map(p => {
+    let cx = sx(p.x), cy = sy(p.y);
+    for (let k = 0; k < 24 && placedPts.some(q => Math.hypot(q.cx - cx, q.cy - cy) < 11); k++) {
+      const angle = k * 2.4, r = 8 + Math.floor(k / 6) * 6;
+      cx = Math.max(plot.left + 4, Math.min(plot.right - 4, sx(p.x) + Math.cos(angle) * r));
+      cy = Math.max(plot.top + 4, Math.min(plot.bottom - 4, sy(p.y) + Math.sin(angle) * r));
+    }
+    const item = { ...p, cx, cy };
+    placedPts.push(item);
+    return item;
+  });
+
+  // 名前ラベル：右・左・上・下の候補から、既存ラベルや点と重ならない位置を選ぶ（規定到達選手を先に配置）
+  const labelBox = (item, cand) => {
+    const w = String(item.name || '').length * 11 + 4, h = 13;
+    if (cand.anchor === 'start') return { x1: cand.x, x2: cand.x + w, y1: cand.y - 10, y2: cand.y + 3 };
+    if (cand.anchor === 'end') return { x1: cand.x - w, x2: cand.x, y1: cand.y - 10, y2: cand.y + 3 };
+    return { x1: cand.x - w / 2, x2: cand.x + w / 2, y1: cand.y - 10, y2: cand.y + 3 };
+  };
+  const overlapArea = (a, b) => Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1)) * Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+  const placedBoxes = [];
+  [...items].sort((a, b) => (b.qualified ? 1 : 0) - (a.qualified ? 1 : 0)).forEach(item => {
+    const cands = [
+      { x: item.cx + 8, y: item.cy + 4, anchor: 'start' },
+      { x: item.cx - 8, y: item.cy + 4, anchor: 'end' },
+      { x: item.cx, y: item.cy - 9, anchor: 'middle' },
+      { x: item.cx, y: item.cy + 17, anchor: 'middle' }
+    ];
+    let best = null, bestScore = Infinity;
+    cands.forEach(cand => {
+      const box = labelBox(item, cand);
+      let score = placedBoxes.reduce((sum, b) => sum + overlapArea(box, b), 0);
+      items.forEach(q => { if (q !== item && q.cx >= box.x1 && q.cx <= box.x2 && q.cy >= box.y1 && q.cy <= box.y2) score += 60; });
+      if (box.x1 < 2) score += (2 - box.x1) * 8;
+      if (box.x2 > W - 2) score += (box.x2 - (W - 2)) * 8;
+      if (box.y1 < 2) score += (2 - box.y1) * 8;
+      if (box.y2 > plot.bottom + 2) score += (box.y2 - (plot.bottom + 2)) * 8;
+      if (score < bestScore) { bestScore = score; best = { ...cand, box }; }
+    });
+    item.labelX = best.x; item.labelY = best.y; item.labelAnchor = best.anchor;
+    placedBoxes.push(best.box);
+  });
+
+  return { width: W, height: H, plot, items, xTicks: ticks(xLo, xHi, sx), yTicks: ticks(yLo, yHi, sy), xMidPx, yMidPx };
+};
+
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildInviteLink, parseInviteCodeFromUrl, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot, normalizeEvent, summarizeEventResponses, EVENT_TYPES, ATTENDANCE_STATUSES, buildBattingChartRows, buildRunsTrendSeries, barPct, GRAPH_TOP_N };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildInviteLink, parseInviteCodeFromUrl, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot, normalizeEvent, summarizeEventResponses, EVENT_TYPES, ATTENDANCE_STATUSES, buildBattingChartRows, buildRunsTrendSeries, barPct, GRAPH_TOP_N, buildBatterMapPoints, buildPitcherMapPoints, buildPitcherOnBasePoints, buildTeamTendency, buildLeadoffStats, layoutScatter, MAP_MIN_AB, MAP_MIN_IP, MAP_MIN_BF };
 }
 
 // 選手別の打率・OPS棒グラフ（divの棒だけ、外部ライブラリなし。タップで内訳を開く）
@@ -601,6 +836,41 @@ const RunsTrendChart = ({ series, selectedIdx, onSelect }) => {
   );
 };
 
+// 選手マップ（散布図）：2つの指標で選手のタイプを見える化する。点線は規定到達選手の中央値
+const PlayerMap = ({ points, xLabel, yLabel, invertX, invertY, minSpanX, minSpanY, formatX, formatY, quadrants, emptyText }) => {
+  if (!points || points.length === 0) {
+    return <p className="text-sm text-gray-500">{emptyText}</p>;
+  }
+  const lay = layoutScatter(points, { invertX, invertY, minSpanX, minSpanY });
+  const { plot } = lay;
+  const q = quadrants || {};
+  return (
+    <svg viewBox={`0 0 ${lay.width} ${lay.height}`} className="w-full" role="img" aria-label={`選手マップ ${xLabel}と${yLabel}`}>
+      <rect x={plot.left} y={plot.top} width={plot.right - plot.left} height={plot.bottom - plot.top} fill="#f9fafb" stroke="#e5e7eb" />
+      {q.tl && <text x={plot.left + 5} y={plot.top + 13} fontSize="10" fill="#9ca3af">{q.tl}</text>}
+      {q.tr && <text x={plot.right - 5} y={plot.top + 13} textAnchor="end" fontSize="10" fill="#9ca3af">{q.tr}</text>}
+      {q.bl && <text x={plot.left + 5} y={plot.bottom - 6} fontSize="10" fill="#9ca3af">{q.bl}</text>}
+      {q.br && <text x={plot.right - 5} y={plot.bottom - 6} textAnchor="end" fontSize="10" fill="#9ca3af">{q.br}</text>}
+      <line x1={lay.xMidPx} y1={plot.top} x2={lay.xMidPx} y2={plot.bottom} stroke="#d1d5db" strokeDasharray="4 3" />
+      <line x1={plot.left} y1={lay.yMidPx} x2={plot.right} y2={lay.yMidPx} stroke="#d1d5db" strokeDasharray="4 3" />
+      {lay.yTicks.map((t, i) => (
+        <text key={'y' + i} x={plot.left - 4} y={t.px + 3} textAnchor="end" fontSize="9" fill="#9ca3af">{formatY(t.value)}</text>
+      ))}
+      {lay.xTicks.map((t, i) => (
+        <text key={'x' + i} x={t.px} y={plot.bottom + 13} textAnchor="middle" fontSize="9" fill="#9ca3af">{formatX(t.value)}</text>
+      ))}
+      <text x={(plot.left + plot.right) / 2} y={lay.height - 3} textAnchor="middle" fontSize="10" fill="#6b7280">{xLabel}</text>
+      <text x={11} y={(plot.top + plot.bottom) / 2} textAnchor="middle" fontSize="10" fill="#6b7280" transform={`rotate(-90 11 ${(plot.top + plot.bottom) / 2})`}>{yLabel}</text>
+      {lay.items.map(p => (
+        <g key={p.playerId} data-map-point={p.playerId}>
+          <circle cx={p.cx} cy={p.cy} r={p.qualified ? 5 : 4} fill={p.qualified ? '#2563eb' : '#d1d5db'} fillOpacity={p.qualified ? 0.9 : 0.7} stroke="#ffffff" strokeWidth="1" />
+          <text x={p.labelX} y={p.labelY} textAnchor={p.labelAnchor} fontSize="11" fontWeight={p.qualified ? 'bold' : 'normal'} fill={p.qualified ? '#1f2937' : '#9ca3af'}>{p.name}</text>
+        </g>
+      ))}
+    </svg>
+  );
+};
+
 const BaseballAICoach = () => {
   const [messages, setMessages] = useState([
     {
@@ -662,6 +932,7 @@ const BaseballAICoach = () => {
   const [snapshotGameId, setSnapshotGameId] = useState(null);
   const [chartPlayerId, setChartPlayerId] = useState(null);
   const [trendIdx, setTrendIdx] = useState(null);
+  const [mapType, setMapType] = useState('batAvgSlg');
   const [sbGameId, setSbGameId] = useState(null);
   const [sbRunsDraft, setSbRunsDraft] = useState(0);
   const [sbSetup, setSbSetup] = useState({ weBatFirst: false, pitcherId: '' });
@@ -728,6 +999,11 @@ const BaseballAICoach = () => {
   const opponentStats = computeOpponentStats(games);
   const battingChart = buildBattingChartRows(statsByPlayer, players);
   const runsTrend = buildRunsTrendSeries(games);
+  const batterMap = buildBatterMapPoints(statsByPlayer, players);
+  const pitcherMap = buildPitcherMapPoints(statsByPlayer, players);
+  const pitcherOnBaseMap = buildPitcherOnBasePoints(games, players);
+  const teamTendency = buildTeamTendency(games);
+  const leadoffStats = buildLeadoffStats(games);
   const STATS_MIN_AB = 10;
   const statsAdjustmentFor = (pl) => {
     const st = statsByPlayer[pl.id];
@@ -3277,6 +3553,103 @@ const BaseballAICoach = () => {
               <h4 className="text-sm font-bold text-gray-700 mt-5 mb-2">チーム得点の推移（試合ごと）</h4>
               <RunsTrendChart series={runsTrend} selectedIdx={trendIdx} onSelect={setTrendIdx} />
               <p className="text-xs text-gray-500 mt-2">赤が自チーム、青が相手の得点です。グラフの点をタップすると、その試合の相手とスコアが出ます。</p>
+            </div>
+
+            <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
+              <h3 className="font-bold text-gray-800 mb-2">データ分析</h3>
+              {games.length === 0 ? (
+                <p className="text-sm text-gray-500">まだ試合記録がありません。試合を記録すると、チーム傾向と選手マップがここに出ます。</p>
+              ) : (
+                <div>
+                  <h4 className="text-sm font-bold text-gray-700 mb-2">チーム傾向（全{teamTendency.games}試合）</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+                      <p className="text-xs text-gray-600">3失点以内に抑えた試合</p>
+                      <p className="text-sm text-gray-800"><span className="font-bold text-base">{teamTendency.lowRunsAgainst.winRate !== null ? '勝率' + fmtRate(teamTendency.lowRunsAgainst.winRate) : '勝敗なし'}</span>（{teamTendency.lowRunsAgainst.games}試合 {teamTendency.lowRunsAgainst.wins}勝{teamTendency.lowRunsAgainst.losses}敗{teamTendency.lowRunsAgainst.draws > 0 ? teamTendency.lowRunsAgainst.draws + '分' : ''}）</p>
+                    </div>
+                    <div className="bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+                      <p className="text-xs text-gray-600">4得点以上した試合</p>
+                      <p className="text-sm text-gray-800"><span className="font-bold text-base">{teamTendency.highRunsFor.winRate !== null ? '勝率' + fmtRate(teamTendency.highRunsFor.winRate) : '勝敗なし'}</span>（{teamTendency.highRunsFor.games}試合 {teamTendency.highRunsFor.wins}勝{teamTendency.highRunsFor.losses}敗{teamTendency.highRunsFor.draws > 0 ? teamTendency.highRunsFor.draws + '分' : ''}）</p>
+                    </div>
+                  </div>
+                  <p className="text-xs text-gray-500 mt-2">「守って勝つ」のか「打って勝つ」のか、どちらが勝ちにつながっているかを見る目安です。勝率は引き分けを除いて計算しています。</p>
+
+                  <h4 className="text-sm font-bold text-gray-700 mt-5 mb-2">先頭打者と失点（スコアブック記録のある{leadoffStats.gamesUsed}試合）</h4>
+                  {leadoffStats.gamesUsed === 0 ? (
+                    <p className="text-sm text-gray-500">スコアブックで記録した試合が貯まると、先頭打者を出したイニングの失点のしやすさがここに出ます。</p>
+                  ) : (
+                    <div className="space-y-2 text-sm text-gray-700">
+                      <p><span className="font-bold">先頭打者を出したイニング</span>（{leadoffStats.reached.innings}回）：失点した割合{leadoffStats.reached.scoredRate !== null ? Math.round(leadoffStats.reached.scoredRate * 100) + '%' : '—'}・平均失点{leadoffStats.reached.avgRuns !== null ? leadoffStats.reached.avgRuns + '点' : '—'}・平均対戦打者数{leadoffStats.reached.avgBatters !== null ? leadoffStats.reached.avgBatters + '人' : '—'}</p>
+                      <p><span className="font-bold">先頭打者を切ったイニング</span>（{leadoffStats.retired.innings}回）：失点した割合{leadoffStats.retired.scoredRate !== null ? Math.round(leadoffStats.retired.scoredRate * 100) + '%' : '—'}・平均失点{leadoffStats.retired.avgRuns !== null ? leadoffStats.retired.avgRuns + '点' : '—'}・平均対戦打者数{leadoffStats.retired.avgBatters !== null ? leadoffStats.retired.avgBatters + '人' : '—'}</p>
+                      <p className="text-xs text-gray-500">守備イニングの先頭打者を塁に出すかどうかで、その回の失点のしやすさと長さがどう変わるかを見ます。</p>
+                    </div>
+                  )}
+
+                  <h4 className="text-sm font-bold text-gray-700 mt-5 mb-2">選手マップ</h4>
+                  <div className="flex flex-wrap gap-2 mb-3">
+                    {[
+                      { key: 'batAvgSlg', label: '打者：打率×長打率' },
+                      { key: 'batBbObp', label: '打者：四球率×出塁率' },
+                      { key: 'pitK9Era', label: '投手：奪三振×防御率' },
+                      { key: 'pitBbObp', label: '投手：与四球×被出塁率' }
+                    ].map(m => (
+                      <button key={m.key} type="button" onClick={() => setMapType(m.key)} className={`px-3 py-1.5 rounded-full text-xs font-bold border ${mapType === m.key ? 'bg-blue-500 text-white border-blue-500' : 'bg-white text-gray-600 border-gray-300'}`} data-map-chip={m.key}>{m.label}</button>
+                    ))}
+                  </div>
+                  {mapType === 'batAvgSlg' && (
+                    <div>
+                      <PlayerMap
+                        points={batterMap.points.map(p => ({ ...p, x: p.avg, y: p.slg }))}
+                        xLabel="打率（右ほど高い）" yLabel="長打率（上ほど高い）"
+                        minSpanX={0.15} minSpanY={0.25}
+                        formatX={v => fmtRate(Math.max(0, v))} formatY={v => fmtRate(Math.max(0, v))}
+                        quadrants={{ tr: '打率も長打も高い中心打者', tl: '長打が魅力', br: '確実性が高い', bl: 'これから伸びしろ' }}
+                        emptyText="まだ打撃の記録がありません。試合記録で個人結果を入力すると、ここに打者のマップが出ます。"
+                      />
+                      <p className="text-xs text-gray-500 mt-2">長打率は「1打数あたり何塁進めるか」の目安で、長打が多いほど高くなります。点線は{MAP_MIN_AB}打数以上の選手の中央値、薄い点は{MAP_MIN_AB}打数未満の選手です（対象{batterMap.points.length}人・うち規定到達{batterMap.qualifiedCount}人）。</p>
+                    </div>
+                  )}
+                  {mapType === 'batBbObp' && (
+                    <div>
+                      <PlayerMap
+                        points={batterMap.points.map(p => ({ ...p, x: p.bbRate, y: p.obp }))}
+                        xLabel="四球率（右ほど選べる）" yLabel="出塁率（上ほど高い）"
+                        minSpanX={0.12} minSpanY={0.2}
+                        formatX={v => Math.round(Math.max(0, v) * 100) + '%'} formatY={v => fmtRate(Math.max(0, v))}
+                        quadrants={{ tr: '選球眼も出塁も高い', tl: '打って出塁する', br: '粘って四球を選ぶ', bl: 'これから伸びしろ' }}
+                        emptyText="まだ打撃の記録がありません。試合記録で個人結果を入力すると、ここに打者のマップが出ます。"
+                      />
+                      <p className="text-xs text-gray-500 mt-2">四球率は「打席のうち四球で出塁した割合」で、ボール球を見極める力の目安です。点線は{MAP_MIN_AB}打数以上の選手の中央値、薄い点は{MAP_MIN_AB}打数未満の選手です（対象{batterMap.points.length}人・うち規定到達{batterMap.qualifiedCount}人）。</p>
+                    </div>
+                  )}
+                  {mapType === 'pitK9Era' && (
+                    <div>
+                      <PlayerMap
+                        points={pitcherMap.points.map(p => ({ ...p, x: p.k9, y: p.era }))}
+                        xLabel="9回あたり奪三振（右ほど多い）" yLabel="防御率（上ほど低い＝良い）"
+                        invertY minSpanX={3} minSpanY={3}
+                        formatX={v => (Math.round(Math.max(0, v) * 10) / 10).toFixed(1)} formatY={v => (Math.round(Math.max(0, v) * 10) / 10).toFixed(1)}
+                        quadrants={{ tr: '三振も取れて点もやらない', tl: '打たせて取る安定型', br: '三振は取れるが失点も', bl: 'これから伸びしろ' }}
+                        emptyText="まだ投手の記録がありません。試合記録で投球回を入力すると、ここに投手のマップが出ます。"
+                      />
+                      <p className="text-xs text-gray-500 mt-2">防御率は「9回投げたら何点取られるか」の目安で、低いほど良い数字です。点線は{MAP_MIN_IP}投球回以上の選手の中央値、薄い点は{MAP_MIN_IP}投球回未満の選手です（対象{pitcherMap.points.length}人・うち規定到達{pitcherMap.qualifiedCount}人）。</p>
+                    </div>
+                  )}
+                  {mapType === 'pitBbObp' && (
+                    <div>
+                      <PlayerMap
+                        points={pitcherOnBaseMap.points.map(p => ({ ...p, x: p.bbRateAgainst, y: p.obpAgainst }))}
+                        xLabel="与四球率（右ほど少ない＝良い）" yLabel="被出塁率（上ほど低い＝良い）"
+                        invertX invertY minSpanX={0.12} minSpanY={0.2}
+                        formatX={v => Math.round(Math.max(0, v) * 100) + '%'} formatY={v => fmtRate(Math.max(0, v))}
+                        quadrants={{ tr: '走者を出さない安定型', tl: '四球は多いが打たれない', br: '四球は少ないが打たれる', bl: 'これから伸びしろ' }}
+                        emptyText="スコアブックで相手打席を記録した試合がまだありません。記録が貯まると、ここに投手の被出塁率マップが出ます。"
+                      />
+                      <p className="text-xs text-gray-500 mt-2">被出塁率は「相手打者が塁に出る割合」で、低いほど走者を出しません。スコアブック記録のある{pitcherOnBaseMap.gamesUsed}試合の相手打席から計算しています。点線は対戦打者{MAP_MIN_BF}人以上の選手の中央値、薄い点はそれ未満の選手です（対象{pitcherOnBaseMap.points.length}人・うち規定到達{pitcherOnBaseMap.qualifiedCount}人）。</p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
