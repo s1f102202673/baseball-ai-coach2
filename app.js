@@ -207,6 +207,54 @@ const SB_RESULTS = [
 const sbResultDef = (key) => SB_RESULTS.find(r => r.key === key) || { key, label: key, outs: 0 };
 const SB_NO_AB = ['BB', 'SF', 'SAC'];
 
+// くわしく記録（任意項目）の下書き → 打席イベントへ保存する形に整える純粋関数。
+// 未入力の項目は保存しない。カウント入力時のみ、四死球はボール4・三振はストライク3へ結果優先で補正する。
+const buildAtBatDetail = (resultKey, draft) => {
+  const d = draft && typeof draft === 'object' ? draft : {};
+  const detail = {};
+  if (d.firstPitch === 'S' || d.firstPitch === 'B') detail.firstPitch = d.firstPitch;
+
+  const draftCount = d.count && typeof d.count === 'object' ? d.count : {};
+  const rawB = d.countB !== undefined ? d.countB : draftCount.b;
+  const rawS = d.countS !== undefined ? d.countS : draftCount.s;
+  const hasCount = rawB !== null && rawB !== undefined && rawB !== '' || rawS !== null && rawS !== undefined && rawS !== '';
+  let count = null;
+  if (hasCount) {
+    const clampCount = (value, max) => {
+      const n = Number(value);
+      return Number.isFinite(n) ? Math.max(0, Math.min(max, Math.round(n))) : 0;
+    };
+    count = { b: clampCount(rawB, 3), s: clampCount(rawS, 2) };
+    if (resultKey === 'BB') count.b = 4;
+    if (resultKey === 'SO') count.s = 3;
+    detail.count = count;
+  }
+
+  const rawPitches = Number(d.pitches);
+  if (d.pitches !== null && d.pitches !== undefined && d.pitches !== '' && Number.isFinite(rawPitches) && rawPitches > 0) {
+    let pitches = Math.max(1, Math.min(99, Math.round(rawPitches)));
+    if (count) pitches = Math.max(pitches, count.b + count.s + 1);
+    detail.pitches = pitches;
+  }
+
+  if (d.direction === 'L' || d.direction === 'C' || d.direction === 'R') detail.direction = d.direction;
+  return detail;
+};
+
+const sbAtBatDetailLabel = (ev) => {
+  if (!ev || typeof ev !== 'object') return '';
+  const parts = [];
+  if (ev.firstPitch === 'S') parts.push('初球ストライク');
+  if (ev.firstPitch === 'B') parts.push('初球ボール');
+  if (ev.count && typeof ev.count === 'object' && Number.isFinite(Number(ev.count.b)) && Number.isFinite(Number(ev.count.s))) {
+    parts.push(Number(ev.count.b) + '-' + Number(ev.count.s));
+  }
+  if (Number.isFinite(Number(ev.pitches)) && Number(ev.pitches) > 0) parts.push(Math.round(Number(ev.pitches)) + '球');
+  const directionLabel = { L: '左方向', C: '中方向', R: '右方向' }[ev.direction];
+  if (directionLabel) parts.push(directionLabel);
+  return parts.join('・');
+};
+
 const normalizeScorebook = (sb) => {
   if (!sb || typeof sb !== 'object') return null;
   return {
@@ -318,7 +366,8 @@ const sbEventLabel = (ev, nameOf) => {
   if (!ev) return '';
   if (ev.type === 'atbat') {
     const who = ev.side === 'them' ? (ev.batterName || '相手打者') : nameOf(ev.batterId);
-    return ev.inning + '回' + (ev.half === 'top' ? '表' : '裏') + ' ' + who + '：' + sbResultDef(ev.result).label + (numOr0(ev.runs) > 0 ? '（得点' + ev.runs + '）' : '');
+    const detailParts = [sbAtBatDetailLabel(ev), numOr0(ev.runs) > 0 ? '得点' + ev.runs : ''].filter(Boolean);
+    return ev.inning + '回' + (ev.half === 'top' ? '表' : '裏') + ' ' + who + '：' + sbResultDef(ev.result).label + (detailParts.length ? '（' + detailParts.join('・') + '）' : '');
   }
   if (ev.type === 'change') return 'チェンジ（攻守交代）';
   if (ev.type === 'runnerplay') {
@@ -751,7 +800,7 @@ const layoutScatter = (points, opts) => {
 };
 
 if (typeof window !== 'undefined') {
-  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildInviteLink, parseInviteCodeFromUrl, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot, normalizeEvent, summarizeEventResponses, EVENT_TYPES, ATTENDANCE_STATUSES, buildBattingChartRows, buildRunsTrendSeries, barPct, GRAPH_TOP_N, buildBatterMapPoints, buildPitcherMapPoints, buildPitcherOnBasePoints, buildTeamTendency, buildLeadoffStats, layoutScatter, MAP_MIN_AB, MAP_MIN_IP, MAP_MIN_BF };
+  window.BaseballUtils = { moveItemInArray, reorderLineup, swapFieldPositions, computePlayerStats, computeOpponentStats, buildExportData, parseImportData, normalizeGame, normalizeResult, gameResultLabel, fmtRate, isFirebaseConfigured, slugifyTeamName, generateInviteCode, buildInviteLink, parseInviteCodeFromUrl, buildMigrationPayload, buildTeamDoc, normalizePlayerData, stableStringify, computeDhAssignments, serializeLineup, deserializeLineup, serializeField, deserializeField, normalizeScorebook, deriveScorebookState, resultsFromScorebook, sbEventLabel, buildAtBatDetail, sbAtBatDetailLabel, SB_RESULTS, buildGameSnapshot, normalizeSnapshot, normalizeEvent, summarizeEventResponses, EVENT_TYPES, ATTENDANCE_STATUSES, buildBattingChartRows, buildRunsTrendSeries, barPct, GRAPH_TOP_N, buildBatterMapPoints, buildPitcherMapPoints, buildPitcherOnBasePoints, buildTeamTendency, buildLeadoffStats, layoutScatter, MAP_MIN_AB, MAP_MIN_IP, MAP_MIN_BF };
 }
 
 // 選手別の打率・OPS棒グラフ（divの棒だけ、外部ライブラリなし。タップで内訳を開く）
@@ -935,6 +984,11 @@ const BaseballAICoach = () => {
   const [mapType, setMapType] = useState('batAvgSlg');
   const [sbGameId, setSbGameId] = useState(null);
   const [sbRunsDraft, setSbRunsDraft] = useState(0);
+  const emptySbDetailDraft = () => ({ firstPitch: null, countB: null, countS: null, pitches: null, direction: null });
+  const [sbDetailDraft, setSbDetailDraft] = useState(emptySbDetailDraft);
+  const [sbDetailEnabled, setSbDetailEnabled] = useState(() => {
+    try { return localStorage.getItem('baseball_sb_detail_enabled') !== '0'; } catch (e) { return true; }
+  });
   const [sbSetup, setSbSetup] = useState({ weBatFirst: false, pitcherId: '' });
   const [sbSetupOrder, setSbSetupOrder] = useState(null);
   const [sbSetupAddId, setSbSetupAddId] = useState('');
@@ -1020,6 +1074,13 @@ const BaseballAICoach = () => {
     if (storageModeRef.current === 'cloud') { saveSettingsToCloud(); return; }
     try { localStorage.setItem('baseball_dh_count', String(dhCount)); localStorage.setItem('baseball_use_dh', dhCount > 0 ? '1' : '0'); } catch (e) {}
   }, [dhCount]);
+
+  // くわしく記録の表示設定：ローカルでは端末に保存。クラウドではトグル操作時に settings へ明示保存する
+  // （クラウド受信で state が変わっただけのときに、古い打順などで settings を上書きしないため）
+  useEffect(() => {
+    if (storageModeRef.current === 'cloud') return;
+    try { localStorage.setItem('baseball_sb_detail_enabled', sbDetailEnabled ? '1' : '0'); } catch (e) {}
+  }, [sbDetailEnabled]);
 
   // 打順・守備配置の保存：クラウドではチームの settings に載せて全員と共有、ローカルでは端末に保存（再読込でも残る）
   useEffect(() => {
@@ -1234,6 +1295,7 @@ const BaseballAICoach = () => {
     try {
       setTeamMode(localStorage.getItem('baseball_team_mode') || '本気');
       setDhCount(readDhCount());
+      setSbDetailEnabled(localStorage.getItem('baseball_sb_detail_enabled') !== '0');
     } catch (e) {}
     try {
       const loadedPlayers = JSON.parse(localStorage.getItem('baseball_players') || '[]').map(normalizePlayerData);
@@ -1293,10 +1355,11 @@ const BaseballAICoach = () => {
       if (!doc.exists) return;
       const d = doc.data() || {};
       const dc = (d.dhCount === 0 || d.dhCount === 1 || d.dhCount === 2) ? d.dhCount : (d.useDH ? 1 : 0);
-      const next = { teamMode: d.teamMode === '草野球' ? '草野球' : '本気', useDH: dc > 0, dhCount: dc, lineup: Array.isArray(d.lineup) ? d.lineup : null, field: (d.field && typeof d.field === 'object') ? d.field : {} };
+      const next = { teamMode: d.teamMode === '草野球' ? '草野球' : '本気', useDH: dc > 0, dhCount: dc, sbDetailEnabled: d.sbDetailEnabled !== false, lineup: Array.isArray(d.lineup) ? d.lineup : null, field: (d.field && typeof d.field === 'object') ? d.field : {} };
       cloudJsonRef.current.settings = stableStringify(next);
       setTeamMode(next.teamMode);
       setDhCount(next.dhCount);
+      setSbDetailEnabled(next.sbDetailEnabled);
       sharedBoardRef.current = { lineup: next.lineup, field: next.field };
       if (playersRef.current.length) {
         const l = deserializeLineup(next.lineup, playersRef.current);
@@ -1347,9 +1410,9 @@ const BaseballAICoach = () => {
     syncCollectionToCloud(currentTeamId, 'events', events);
   };
 
-  const saveSettingsToCloud = () => {
+  const saveSettingsToCloud = (overrides) => {
     if (!cloudReadyRef.current || !currentTeamId || !fbDbRef.current) return;
-    const data = { teamMode, useDH: dhCount > 0, dhCount, lineup: serializeLineup(lineup), field: serializeField(fieldPositions) };
+    const data = { teamMode, useDH: dhCount > 0, dhCount, sbDetailEnabled, lineup: serializeLineup(lineup), field: serializeField(fieldPositions), ...(overrides || {}) };
     const json = stableStringify(data);
     if (cloudJsonRef.current.settings === json) return;
     cloudJsonRef.current.settings = json;
@@ -1851,6 +1914,7 @@ const BaseballAICoach = () => {
     setSbSetup({ weBatFirst: false, pitcherId: '' });
     setSbRunnerPlay(null);
     setSbRunnerPlayerId('');
+    setSbDetailDraft(emptySbDetailDraft());
   }, [sbGameId]);
 
   const updateGameScorebook = (gameId, nextSb) => {
@@ -1904,18 +1968,41 @@ const BaseballAICoach = () => {
     }
   };
 
+  const toggleSbDetailEnabled = () => {
+    const next = !sbDetailEnabled;
+    setSbDetailEnabled(next);
+    if (storageModeRef.current === 'cloud') saveSettingsToCloud({ sbDetailEnabled: next });
+    else {
+      try { localStorage.setItem('baseball_sb_detail_enabled', next ? '1' : '0'); } catch (e) {}
+    }
+  };
+
+  const sbDetailStep = (field, delta, min, max) => {
+    setSbDetailDraft(prev => {
+      const current = prev[field];
+      let next;
+      if (current === null || current === undefined) next = delta > 0 ? Math.max(min, 1) : (min === 0 ? 0 : null);
+      else next = current + delta;
+      if (next < min) next = null;
+      if (next !== null) next = Math.min(max, next);
+      return { ...prev, [field]: next };
+    });
+  };
+
   const sbRecordAtBat = (resultKey) => {
     if (!sbGame || !sbGame.scorebook) return;
     const sb = sbGame.scorebook;
     const st = deriveScorebookState(sb);
     const runs = sbRunsDraft;
-    const base = { type: 'atbat', result: resultKey, runs, inning: st.inning, half: st.half, outs: st.outs, runners: [...st.runners] };
+    const detail = sbDetailEnabled ? buildAtBatDetail(resultKey, sbDetailDraft) : {};
+    const base = { type: 'atbat', result: resultKey, runs, inning: st.inning, half: st.half, outs: st.outs, runners: [...st.runners], ...detail };
     if (st.battingSide === 'us') {
       sbPushEvent({ ...base, side: 'us', batterId: st.currentBatterId, rbi: runs });
     } else {
       const name = (sb.oppNames && sb.oppNames[st.oppIdx]) || '';
       sbPushEvent({ ...base, side: 'them', batterName: name || ('相手' + (st.oppIdx + 1) + '番'), pitcherId: st.pitcherId, rbi: 0 });
     }
+    setSbDetailDraft(emptySbDetailDraft());
   };
 
   const sbToggleRunner = (i) => {
@@ -2856,6 +2943,62 @@ const BaseballAICoach = () => {
                     <button onClick={() => setSbRunsDraft(Math.max(0, sbRunsDraft - 1))} className="w-9 h-9 rounded-lg bg-gray-100 text-lg font-bold">−</button>
                     <span className="text-xl font-bold w-6 text-center">{sbRunsDraft}</span>
                     <button onClick={() => setSbRunsDraft(Math.min(4, sbRunsDraft + 1))} className="w-9 h-9 rounded-lg bg-gray-100 text-lg font-bold">＋</button>
+                  </div>
+
+                  <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50 p-3">
+                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                      <div>
+                        <div className="text-sm font-bold text-gray-800">くわしく記録（任意）</div>
+                        <p className="text-xs text-gray-500 mt-0.5">初球・カウント・球数・打球方向を、結果ボタンを押す前に選べます。選ばなくても今まで通り記録できます。</p>
+                      </div>
+                      <button onClick={toggleSbDetailEnabled} aria-pressed={sbDetailEnabled} className="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 text-sm font-bold">
+                        {sbDetailEnabled ? '隠す' : '表示する'}
+                      </button>
+                    </div>
+                    {sbDetailEnabled && (
+                      <div className="mt-3 space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="w-16 text-sm font-bold text-gray-700">初球</span>
+                          {[['S', 'ストライク'], ['B', 'ボール']].map(([value, label]) => (
+                            <button key={value} disabled={sbGame.scorebook.finished} aria-pressed={sbDetailDraft.firstPitch === value} onClick={() => setSbDetailDraft(prev => ({ ...prev, firstPitch: prev.firstPitch === value ? null : value }))} className={`px-3 py-2 rounded-lg text-sm font-bold disabled:opacity-50 ${sbDetailDraft.firstPitch === value ? 'bg-indigo-500 text-white' : 'bg-white border border-gray-300 text-gray-700'}`}>{label}</button>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="w-16 text-sm font-bold text-gray-700">カウント</span>
+                          <span className="flex items-center gap-1.5">
+                            <span className="text-xs text-gray-600">ボール</span>
+                            <button aria-label="ボールカウントを減らす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countB', -1, 0, 3)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">−</button>
+                            <span className="w-7 text-center text-lg font-bold text-gray-800">{sbDetailDraft.countB === null ? '—' : sbDetailDraft.countB}</span>
+                            <button aria-label="ボールカウントを増やす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countB', 1, 0, 3)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">＋</button>
+                          </span>
+                          <span className="flex items-center gap-1.5">
+                            <span className="text-xs text-gray-600">ストライク</span>
+                            <button aria-label="ストライクカウントを減らす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countS', -1, 0, 2)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">−</button>
+                            <span className="w-7 text-center text-lg font-bold text-gray-800">{sbDetailDraft.countS === null ? '—' : sbDetailDraft.countS}</span>
+                            <button aria-label="ストライクカウントを増やす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countS', 1, 0, 2)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">＋</button>
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="w-16 text-sm font-bold text-gray-700">球数</span>
+                          <button aria-label="球数を減らす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('pitches', -1, 1, 30)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">−</button>
+                          <span className="w-7 text-center text-lg font-bold text-gray-800">{sbDetailDraft.pitches === null ? '—' : sbDetailDraft.pitches}</span>
+                          <button aria-label="球数を増やす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('pitches', 1, 1, 30)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">＋</button>
+                          {(sbDetailDraft.countB !== null || sbDetailDraft.countS !== null) && (
+                            <span className="text-xs text-gray-500">このカウントなら最低{(sbDetailDraft.countB || 0) + (sbDetailDraft.countS || 0) + 1}球として保存します</span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="w-16 text-sm font-bold text-gray-700">打球方向</span>
+                          {[['L', '左'], ['C', '中'], ['R', '右']].map(([value, label]) => (
+                            <button key={value} disabled={sbGame.scorebook.finished} aria-pressed={sbDetailDraft.direction === value} onClick={() => setSbDetailDraft(prev => ({ ...prev, direction: prev.direction === value ? null : value }))} className={`px-4 py-2 rounded-lg text-sm font-bold disabled:opacity-50 ${sbDetailDraft.direction === value ? 'bg-indigo-500 text-white' : 'bg-white border border-gray-300 text-gray-700'}`}>{label}</button>
+                          ))}
+                          {Object.values(sbDetailDraft).some(v => v !== null) && (
+                            <button disabled={sbGame.scorebook.finished} onClick={() => setSbDetailDraft(emptySbDetailDraft())} className="ml-auto px-3 py-2 rounded-lg bg-white border border-gray-300 text-sm font-bold text-gray-600 disabled:opacity-50">入力を消す</button>
+                          )}
+                        </div>
+                        <p className="text-xs text-gray-500">カウントは打席が終わった時点のボール−ストライクです。四死球・三振では結果に合わせて自動で直します。もう一度タップすると選択を外せます。</p>
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-4 gap-2 mt-3">
