@@ -207,6 +207,24 @@ const SB_RESULTS = [
 const sbResultDef = (key) => SB_RESULTS.find(r => r.key === key) || { key, label: key, outs: 0 };
 const SB_NO_AB = ['BB', 'SF', 'SAC'];
 
+// スコアブック入力画面の統一スタイル。
+// 主操作・選択中は青、未選択・副操作は白＋グレーの枠、走者まわりだけアンバー（意味の色）。
+// タップ領域は44px以上を目安に揃える。
+const SB_CLS = {
+  card: 'bg-white rounded-lg p-4 shadow-sm border border-gray-200',
+  heading: 'font-bold text-gray-800',
+  label: 'text-sm font-bold text-gray-700',
+  note: 'text-xs text-gray-500',
+  primaryBtn: 'min-h-[44px] px-4 rounded-lg bg-blue-500 text-white text-sm font-bold transition active:scale-[0.98] hover:bg-blue-600 disabled:opacity-50',
+  secondaryBtn: 'min-h-[44px] px-4 rounded-lg bg-white border border-gray-300 text-gray-700 text-sm font-bold transition active:scale-[0.98] disabled:opacity-50',
+  chip: (on) => 'min-h-[44px] px-4 rounded-lg text-sm font-bold transition active:scale-[0.98] disabled:opacity-50 ' + (on ? 'bg-blue-500 text-white' : 'bg-white border border-gray-300 text-gray-700'),
+  amberChip: (on) => 'min-h-[44px] px-4 rounded-lg text-sm font-bold transition active:scale-[0.98] disabled:opacity-50 ' + (on ? 'bg-amber-500 text-white' : 'bg-white border border-gray-300 text-gray-700'),
+  amberGridChip: (on) => 'min-h-[44px] px-0.5 rounded-lg text-[13px] font-bold whitespace-nowrap transition active:scale-[0.98] disabled:opacity-50 ' + (on ? 'bg-amber-500 text-white' : 'bg-white border border-gray-300 text-gray-700'),
+  stepBtn: 'w-11 h-11 shrink-0 rounded-lg bg-white border border-gray-300 text-lg font-bold text-gray-700 transition active:scale-95 disabled:opacity-50',
+  stepVal: 'w-8 text-center text-lg font-bold text-gray-800',
+  select: 'min-h-[44px] px-3 rounded-lg border border-gray-300 bg-white text-sm text-gray-800'
+};
+
 // くわしく記録（任意項目）の下書き → 打席イベントへ保存する形に整える純粋関数。
 // 未入力の項目は保存しない。カウント入力時のみ、四死球はボール4・三振はストライク3へ結果優先で補正する。
 const buildAtBatDetail = (resultKey, draft) => {
@@ -1979,13 +1997,30 @@ const BaseballAICoach = () => {
 
   const sbDetailStep = (field, delta, min, max) => {
     setSbDetailDraft(prev => {
+      // カウントが入っているときの球数の下限（ファウル分はこの下限を超えた分として数える）
+      const pitchFloor = (d) => (d.countB !== null || d.countS !== null) ? (d.countB || 0) + (d.countS || 0) + 1 : null;
       const current = prev[field];
       let next;
+      if (field === 'pitches') {
+        const floor = pitchFloor(prev);
+        if (current === null || current === undefined) next = delta > 0 ? Math.max(min, floor || 1) : null;
+        else {
+          next = current + delta;
+          // 下限を下回る操作は「未入力に戻す」。表示と保存値がずれないようにする
+          if (next < min || (floor !== null && next < floor)) next = null;
+        }
+        if (next !== null) next = Math.min(max, next);
+        return { ...prev, pitches: next };
+      }
       if (current === null || current === undefined) next = delta > 0 ? Math.max(min, 1) : (min === 0 ? 0 : null);
       else next = current + delta;
       if (next < min) next = null;
       if (next !== null) next = Math.min(max, next);
-      return { ...prev, [field]: next };
+      const updated = { ...prev, [field]: next };
+      // カウントを増やして球数が下限未満になったら、球数を下限まで自動で上げる
+      const floor = pitchFloor(updated);
+      if (floor !== null && updated.pitches !== null && updated.pitches < floor) updated.pitches = floor;
+      return updated;
     });
   };
 
@@ -2834,210 +2869,221 @@ const BaseballAICoach = () => {
       {sbGame && (
         <div className="fixed inset-0 z-50 bg-gray-50 overflow-y-auto">
           <div className="max-w-2xl mx-auto p-4 pb-24">
-            <div className="flex items-center justify-between mb-3">
-              <button onClick={() => setSbGameId(null)} className="px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm">← 試合記録に戻る</button>
-              <div className="font-bold text-gray-800">スコアブック</div>
-              <div className="text-sm text-gray-500">{sbGame.date} vs {sbGame.opponent}</div>
+            <div className="flex items-center gap-3 mb-3">
+              <button onClick={() => setSbGameId(null)} className={SB_CLS.secondaryBtn + ' shrink-0 whitespace-nowrap'}>← 試合記録に戻る</button>
+              <div className="flex-1 min-w-0">
+                <div className={SB_CLS.heading}>スコアブック</div>
+                <div className="text-xs text-gray-500 truncate">{sbGame.date} vs {sbGame.opponent}</div>
+              </div>
             </div>
 
             {!sbGame.scorebook ? (
-              <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200 space-y-4">
-                <h3 className="font-bold text-gray-800">記録をはじめる前に</h3>
+              <div className={SB_CLS.card + ' space-y-4'}>
+                <h3 className={SB_CLS.heading}>記録をはじめる前に</h3>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">自チームは</label>
+                  <label className={'block mb-2 ' + SB_CLS.label}>自チームは</label>
                   <div className="flex gap-2">
-                    <button onClick={() => setSbSetup({ ...sbSetup, weBatFirst: true })} className={`px-4 py-2 rounded-lg font-bold ${sbSetup.weBatFirst ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600'}`}>先攻</button>
-                    <button onClick={() => setSbSetup({ ...sbSetup, weBatFirst: false })} className={`px-4 py-2 rounded-lg font-bold ${!sbSetup.weBatFirst ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600'}`}>後攻</button>
+                    <button onClick={() => setSbSetup({ ...sbSetup, weBatFirst: true })} aria-pressed={sbSetup.weBatFirst} className={SB_CLS.chip(sbSetup.weBatFirst)}>先攻</button>
+                    <button onClick={() => setSbSetup({ ...sbSetup, weBatFirst: false })} aria-pressed={!sbSetup.weBatFirst} className={SB_CLS.chip(!sbSetup.weBatFirst)}>後攻</button>
                   </div>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">先発投手</label>
-                  <select value={sbSetup.pitcherId} onChange={(e) => setSbSetup({ ...sbSetup, pitcherId: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg">
+                  <label className={'block mb-1 ' + SB_CLS.label}>先発投手</label>
+                  <select value={sbSetup.pitcherId} onChange={(e) => setSbSetup({ ...sbSetup, pitcherId: e.target.value })} className={'w-full ' + SB_CLS.select}>
                     <option value="">自動（試合のスナップショット／現在の守備配置の投手）</option>
                     {eligiblePlayers.map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">打順（当日の打順に合わせてから開始してください）</label>
-                  {sbSetupFromSnapshot && <p className="text-xs text-indigo-600 mb-1">この試合に保存された打順（スナップショット）を初期値にしています。</p>}
+                  <label className={'block mb-1 ' + SB_CLS.label}>打順（当日の打順に合わせてから開始してください）</label>
+                  {sbSetupFromSnapshot && <p className="text-xs text-blue-600 mb-1">この試合に保存された打順（スナップショット）を初期値にしています。</p>}
                   <ol className="text-sm text-gray-700 list-none space-y-1">
                     {sbSetupOrderView.map((pid, i) => (
                       <li key={pid} className="flex items-center gap-1.5 bg-gray-50 border border-gray-200 rounded-lg px-2 py-1.5">
-                        <span className="font-bold w-9">{i + 1}番</span>
-                        <span className="flex-1 font-medium">{playerNameById(pid)}</span>
-                        <button onClick={() => setSbSetupOrder(moveItemInArray(sbSetupOrderView, i, i - 1))} disabled={i === 0} className="px-2 py-1 bg-white border border-gray-300 rounded disabled:opacity-40" aria-label="上へ">↑</button>
-                        <button onClick={() => setSbSetupOrder(moveItemInArray(sbSetupOrderView, i, i + 1))} disabled={i === sbSetupOrderView.length - 1} className="px-2 py-1 bg-white border border-gray-300 rounded disabled:opacity-40" aria-label="下へ">↓</button>
-                        <button onClick={() => setSbSetupOrder(sbSetupOrderView.filter((_, j) => j !== i))} className="px-2 py-1 bg-red-50 text-red-600 rounded">外す</button>
+                        <span className="font-bold w-9 shrink-0">{i + 1}番</span>
+                        <span className="flex-1 min-w-0 font-medium truncate">{playerNameById(pid)}</span>
+                        <button onClick={() => setSbSetupOrder(moveItemInArray(sbSetupOrderView, i, i - 1))} disabled={i === 0} className="w-10 h-10 shrink-0 bg-white border border-gray-300 rounded-lg font-bold text-gray-700 transition active:scale-95 disabled:opacity-40" aria-label="上へ">↑</button>
+                        <button onClick={() => setSbSetupOrder(moveItemInArray(sbSetupOrderView, i, i + 1))} disabled={i === sbSetupOrderView.length - 1} className="w-10 h-10 shrink-0 bg-white border border-gray-300 rounded-lg font-bold text-gray-700 transition active:scale-95 disabled:opacity-40" aria-label="下へ">↓</button>
+                        <button onClick={() => setSbSetupOrder(sbSetupOrderView.filter((_, j) => j !== i))} className="h-10 shrink-0 px-3 bg-red-50 text-red-600 rounded-lg text-sm font-bold transition active:scale-95">外す</button>
                       </li>
                     ))}
                     {sbSetupOrderView.length === 0 && <li className="text-gray-400 py-2">打順が空です。下から選手を追加してください。</li>}
                   </ol>
                   <div className="flex gap-2 mt-2">
-                    <select value={sbSetupAddId} onChange={(e) => setSbSetupAddId(e.target.value)} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                    <select value={sbSetupAddId} onChange={(e) => setSbSetupAddId(e.target.value)} className={'flex-1 min-w-0 ' + SB_CLS.select}>
                       <option value="">打順に入っていない選手</option>
                       {players.filter(pl => !sbSetupOrderView.some(id => String(id) === String(pl.id))).map(pl => <option key={pl.id} value={pl.id}>{pl.name}（{pl.position}）</option>)}
                     </select>
-                    <button onClick={() => { if (sbSetupAddId !== '') { setSbSetupOrder([...sbSetupOrderView, toPlayerId(sbSetupAddId)]); setSbSetupAddId(''); } }} disabled={sbSetupAddId === ''} className="px-4 py-2 bg-blue-500 text-white rounded-lg text-sm font-bold disabled:opacity-50">追加</button>
+                    <button onClick={() => { if (sbSetupAddId !== '') { setSbSetupOrder([...sbSetupOrderView, toPlayerId(sbSetupAddId)]); setSbSetupAddId(''); } }} disabled={sbSetupAddId === ''} className={SB_CLS.primaryBtn + ' shrink-0'}>追加</button>
                   </div>
-                  <p className="text-xs text-gray-500 mt-1">過去の試合を入力するときは、まずここで当日の打順を再現してください。記録を始めたあとの交代は代打で行います。</p>
+                  <p className={SB_CLS.note + ' mt-1'}>過去の試合を入力するときは、まずここで当日の打順を再現してください。記録を始めたあとの交代は代打で行います。</p>
                 </div>
-                <button onClick={handleStartScorebook} className="w-full bg-blue-500 text-white py-3 rounded-lg font-bold hover:bg-blue-600">記録をはじめる</button>
-                <p className="text-xs text-gray-500">記録はこの試合に保存され、ログイン中はチーム全員が閲覧・編集できます。成績（打率・OPS・投手成績）は記録から自動で集計されます。</p>
+                <button onClick={handleStartScorebook} className="w-full min-h-[52px] bg-blue-500 text-white rounded-lg text-base font-bold transition active:scale-[0.99] hover:bg-blue-600">記録をはじめる</button>
+                <p className={SB_CLS.note}>記録はこの試合に保存され、ログイン中はチーム全員が閲覧・編集できます。成績（打率・OPS・投手成績）は記録から自動で集計されます。</p>
               </div>
             ) : (
               <>
-                <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div className="text-lg font-bold text-gray-800">
+                <div className={SB_CLS.card}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-lg font-bold text-gray-800 whitespace-nowrap">
                       {sbState.inning}回{sbState.half === 'top' ? '表' : '裏'}
                       <span className="ml-2 text-sm font-medium text-gray-600">{sbState.battingSide === 'us' ? '自チームの攻撃' : '相手の攻撃'}</span>
                     </div>
-                    <div className="flex items-center gap-1" aria-label="アウトカウント">
-                      {[0, 1, 2].map(i => <span key={i} className={`w-3.5 h-3.5 rounded-full ${i < sbState.outs ? 'bg-red-500' : 'bg-gray-200'}`} />)}
-                      <span className="text-xs text-gray-500 ml-1">{sbState.outs}アウト</span>
-                    </div>
-                    <div className="font-bold text-gray-800">自 {sbState.ourScore} - {sbState.oppScore} 相手</div>
+                    <div className="font-bold text-gray-800 whitespace-nowrap">自 {sbState.ourScore} - {sbState.oppScore} 相手</div>
                   </div>
-                  <div className="flex items-center gap-2 mt-3 flex-wrap">
-                    <span className="text-xs text-gray-500">走者（タップで変更）</span>
-                    {['一塁', '二塁', '三塁'].map((label, i) => (
-                      <button key={label} onClick={() => sbToggleRunner(i)} disabled={sbGame.scorebook.finished} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${sbState.runners[i] ? 'bg-amber-400 text-white' : 'bg-gray-100 text-gray-500'} disabled:opacity-50`}>{label}</button>
-                    ))}
+                  <div className="flex items-center gap-1 mt-2" aria-label="アウトカウント">
+                    {[0, 1, 2].map(i => <span key={i} className={`w-3.5 h-3.5 rounded-full ${i < sbState.outs ? 'bg-red-500' : 'bg-gray-200'}`} />)}
+                    <span className="text-xs text-gray-500 ml-1">{sbState.outs}アウト</span>
                     {sbGame.scorebook.finished ? (
-                      <button onClick={() => updateGameScorebook(sbGame.id, { ...sbGame.scorebook, finished: false })} className="ml-auto px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg">記録を再開</button>
+                      <button onClick={() => updateGameScorebook(sbGame.id, { ...sbGame.scorebook, finished: false })} className={SB_CLS.secondaryBtn + ' ml-auto'}>記録を再開</button>
                     ) : (
-                      <button onClick={() => updateGameScorebook(sbGame.id, { ...sbGame.scorebook, finished: true })} className="ml-auto px-3 py-1.5 text-sm bg-gray-800 text-white rounded-lg">試合終了</button>
+                      <button onClick={() => updateGameScorebook(sbGame.id, { ...sbGame.scorebook, finished: true })} className="ml-auto min-h-[44px] px-4 rounded-lg bg-gray-800 text-white text-sm font-bold transition active:scale-[0.98]">試合終了</button>
                     )}
                   </div>
+                  <div className="flex items-center gap-2 mt-3">
+                    <span className={'w-16 shrink-0 ' + SB_CLS.label}>走者</span>
+                    {['一塁', '二塁', '三塁'].map((label, i) => (
+                      <button key={label} onClick={() => sbToggleRunner(i)} disabled={sbGame.scorebook.finished} aria-pressed={sbState.runners[i]} className={SB_CLS.amberChip(sbState.runners[i])}>{label}</button>
+                    ))}
+                  </div>
+                  <p className={SB_CLS.note + ' mt-1'}>走者はタップで変更できます。</p>
                 </div>
 
-                <div className="bg-white rounded-lg p-4 shadow-sm border border-indigo-200 mt-3">
+                <div className={SB_CLS.card + ' mt-3'}>
                   {sbState.battingSide === 'us' ? (
                     <>
                       <div className="text-sm text-gray-500">打者</div>
                       <div className="text-2xl font-bold text-gray-800">{sbState.ourIdx + 1}番 {playerNameById(sbState.currentBatterId)}</div>
                       <div className="flex gap-2 mt-3">
-                        <select value={sbSubInId} onChange={(e) => setSbSubInId(e.target.value)} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                        <select value={sbSubInId} onChange={(e) => setSbSubInId(e.target.value)} className={'flex-1 min-w-0 ' + SB_CLS.select}>
                           <option value="">代打を選ぶ</option>
                           {eligiblePlayers.filter(pl => !sbState.order.some(id => String(id) === String(pl.id))).map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
                         </select>
-                        <button onClick={() => { if (sbSubInId !== '') { sbPushEvent({ type: 'sub', outId: sbState.currentBatterId, inId: toPlayerId(sbSubInId) }); setSbSubInId(''); } }} disabled={sbGame.scorebook.finished || sbSubInId === ''} className="px-4 py-2 bg-indigo-500 text-white rounded-lg text-sm font-bold disabled:opacity-50">代打</button>
+                        <button onClick={() => { if (sbSubInId !== '') { sbPushEvent({ type: 'sub', outId: sbState.currentBatterId, inId: toPlayerId(sbSubInId) }); setSbSubInId(''); } }} disabled={sbGame.scorebook.finished || sbSubInId === ''} className={SB_CLS.primaryBtn + ' shrink-0'}>代打</button>
                       </div>
                     </>
                   ) : (
                     <>
                       <div className="text-sm text-gray-500">相手の打者（{sbState.oppIdx + 1}番）／ 投手：{playerNameById(sbState.pitcherId)}</div>
-                      <input type="text" value={(sbGame.scorebook.oppNames && sbGame.scorebook.oppNames[sbState.oppIdx]) || ''} onChange={(e) => { const names = [...(sbGame.scorebook.oppNames || [])]; while (names.length < 9) names.push(''); names[sbState.oppIdx] = e.target.value; updateGameScorebook(sbGame.id, { ...sbGame.scorebook, oppNames: names }); }} placeholder={'相手' + (sbState.oppIdx + 1) + '番の名前（任意）'} className="w-full mt-1 px-3 py-2 border border-gray-300 rounded-lg" />
+                      <input type="text" value={(sbGame.scorebook.oppNames && sbGame.scorebook.oppNames[sbState.oppIdx]) || ''} onChange={(e) => { const names = [...(sbGame.scorebook.oppNames || [])]; while (names.length < 9) names.push(''); names[sbState.oppIdx] = e.target.value; updateGameScorebook(sbGame.id, { ...sbGame.scorebook, oppNames: names }); }} placeholder={'相手' + (sbState.oppIdx + 1) + '番の名前（任意）'} className={'w-full mt-1 ' + SB_CLS.select} />
                       <div className="flex gap-2 mt-3">
-                        <select value={sbPitcherId} onChange={(e) => setSbPitcherId(e.target.value)} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                        <select value={sbPitcherId} onChange={(e) => setSbPitcherId(e.target.value)} className={'flex-1 min-w-0 ' + SB_CLS.select}>
                           <option value="">投手交代を選ぶ</option>
                           {eligiblePlayers.filter(pl => String(pl.id) !== String(sbState.pitcherId)).map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
                         </select>
-                        <button onClick={() => { if (sbPitcherId !== '') { sbPushEvent({ type: 'pitcher', pitcherId: toPlayerId(sbPitcherId) }); setSbPitcherId(''); } }} disabled={sbGame.scorebook.finished || sbPitcherId === ''} className="px-4 py-2 bg-indigo-500 text-white rounded-lg text-sm font-bold disabled:opacity-50">投手交代</button>
+                        <button onClick={() => { if (sbPitcherId !== '') { sbPushEvent({ type: 'pitcher', pitcherId: toPlayerId(sbPitcherId) }); setSbPitcherId(''); } }} disabled={sbGame.scorebook.finished || sbPitcherId === ''} className={SB_CLS.primaryBtn + ' shrink-0'}>投手交代</button>
                       </div>
                     </>
                   )}
 
-                  <div className="flex items-center gap-3 mt-4">
-                    <span className="text-sm font-medium text-gray-700">このプレーの得点</span>
-                    <button onClick={() => setSbRunsDraft(Math.max(0, sbRunsDraft - 1))} className="w-9 h-9 rounded-lg bg-gray-100 text-lg font-bold">−</button>
-                    <span className="text-xl font-bold w-6 text-center">{sbRunsDraft}</span>
-                    <button onClick={() => setSbRunsDraft(Math.min(4, sbRunsDraft + 1))} className="w-9 h-9 rounded-lg bg-gray-100 text-lg font-bold">＋</button>
+                  <div className="flex items-center gap-2 mt-4">
+                    <span className={'w-16 shrink-0 ' + SB_CLS.label}>得点</span>
+                    <button aria-label="得点を減らす" onClick={() => setSbRunsDraft(Math.max(0, sbRunsDraft - 1))} className={SB_CLS.stepBtn}>−</button>
+                    <span className={SB_CLS.stepVal}>{sbRunsDraft}</span>
+                    <button aria-label="得点を増やす" onClick={() => setSbRunsDraft(Math.min(4, sbRunsDraft + 1))} className={SB_CLS.stepBtn}>＋</button>
+                    <span className={SB_CLS.note}>入った点</span>
                   </div>
 
-                  <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50 p-3">
-                    <div className="flex items-start justify-between gap-3 flex-wrap">
-                      <div>
-                        <div className="text-sm font-bold text-gray-800">くわしく記録（任意）</div>
-                        <p className="text-xs text-gray-500 mt-0.5">初球・カウント・球数・打球方向を、結果ボタンを押す前に選べます。選ばなくても今まで通り記録できます。</p>
-                      </div>
-                      <button onClick={toggleSbDetailEnabled} aria-pressed={sbDetailEnabled} className="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 text-sm font-bold">
+                  <div className="mt-4 rounded-lg border border-gray-200 bg-gray-50 p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="text-sm font-bold text-gray-800">くわしく記録（任意）</div>
+                      <button onClick={toggleSbDetailEnabled} aria-pressed={sbDetailEnabled} className={SB_CLS.secondaryBtn + ' shrink-0'}>
                         {sbDetailEnabled ? '隠す' : '表示する'}
                       </button>
                     </div>
+                    <p className={SB_CLS.note + ' mt-1'}>初球・カウント・球数・打球方向を、結果ボタンを押す前に選べます。選ばなくても今まで通り記録できます。</p>
                     {sbDetailEnabled && (
                       <div className="mt-3 space-y-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="w-16 text-sm font-bold text-gray-700">初球</span>
+                        <div className="flex items-center gap-2">
+                          <span className={'w-16 shrink-0 ' + SB_CLS.label}>初球</span>
                           {[['S', 'ストライク'], ['B', 'ボール']].map(([value, label]) => (
-                            <button key={value} disabled={sbGame.scorebook.finished} aria-pressed={sbDetailDraft.firstPitch === value} onClick={() => setSbDetailDraft(prev => ({ ...prev, firstPitch: prev.firstPitch === value ? null : value }))} className={`px-3 py-2 rounded-lg text-sm font-bold disabled:opacity-50 ${sbDetailDraft.firstPitch === value ? 'bg-indigo-500 text-white' : 'bg-white border border-gray-300 text-gray-700'}`}>{label}</button>
+                            <button key={value} disabled={sbGame.scorebook.finished} aria-pressed={sbDetailDraft.firstPitch === value} onClick={() => setSbDetailDraft(prev => ({ ...prev, firstPitch: prev.firstPitch === value ? null : value }))} className={SB_CLS.chip(sbDetailDraft.firstPitch === value)}>{label}</button>
                           ))}
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="w-16 text-sm font-bold text-gray-700">カウント</span>
-                          <span className="flex items-center gap-1.5">
-                            <span className="text-xs text-gray-600">ボール</span>
-                            <button aria-label="ボールカウントを減らす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countB', -1, 0, 3)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">−</button>
-                            <span className="w-7 text-center text-lg font-bold text-gray-800">{sbDetailDraft.countB === null ? '—' : sbDetailDraft.countB}</span>
-                            <button aria-label="ボールカウントを増やす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countB', 1, 0, 3)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">＋</button>
-                          </span>
-                          <span className="flex items-center gap-1.5">
-                            <span className="text-xs text-gray-600">ストライク</span>
-                            <button aria-label="ストライクカウントを減らす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countS', -1, 0, 2)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">−</button>
-                            <span className="w-7 text-center text-lg font-bold text-gray-800">{sbDetailDraft.countS === null ? '—' : sbDetailDraft.countS}</span>
-                            <button aria-label="ストライクカウントを増やす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countS', 1, 0, 2)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">＋</button>
-                          </span>
+                        <div className="flex items-start gap-2">
+                          <span className={'w-16 shrink-0 pt-2.5 ' + SB_CLS.label}>カウント</span>
+                          <div className="space-y-2">
+                            <span className="flex items-center gap-1.5">
+                              <span className="w-16 shrink-0 text-xs font-bold text-gray-600">ボール</span>
+                              <button aria-label="ボールカウントを減らす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countB', -1, 0, 3)} className={SB_CLS.stepBtn}>−</button>
+                              <span className={SB_CLS.stepVal}>{sbDetailDraft.countB === null ? '—' : sbDetailDraft.countB}</span>
+                              <button aria-label="ボールカウントを増やす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countB', 1, 0, 3)} className={SB_CLS.stepBtn}>＋</button>
+                            </span>
+                            <span className="flex items-center gap-1.5">
+                              <span className="w-16 shrink-0 text-xs font-bold text-gray-600">ストライク</span>
+                              <button aria-label="ストライクカウントを減らす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countS', -1, 0, 2)} className={SB_CLS.stepBtn}>−</button>
+                              <span className={SB_CLS.stepVal}>{sbDetailDraft.countS === null ? '—' : sbDetailDraft.countS}</span>
+                              <button aria-label="ストライクカウントを増やす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('countS', 1, 0, 2)} className={SB_CLS.stepBtn}>＋</button>
+                            </span>
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="w-16 text-sm font-bold text-gray-700">球数</span>
-                          <button aria-label="球数を減らす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('pitches', -1, 1, 30)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">−</button>
-                          <span className="w-7 text-center text-lg font-bold text-gray-800">{sbDetailDraft.pitches === null ? '—' : sbDetailDraft.pitches}</span>
-                          <button aria-label="球数を増やす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('pitches', 1, 1, 30)} className="w-9 h-9 rounded-lg bg-white border border-gray-300 text-lg font-bold disabled:opacity-50">＋</button>
-                          {(sbDetailDraft.countB !== null || sbDetailDraft.countS !== null) && (
-                            <span className="text-xs text-gray-500">このカウントなら最低{(sbDetailDraft.countB || 0) + (sbDetailDraft.countS || 0) + 1}球として保存します</span>
-                          )}
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className={'w-16 shrink-0 ' + SB_CLS.label}>球数</span>
+                            <button aria-label="球数を減らす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('pitches', -1, 1, 30)} className={SB_CLS.stepBtn}>−</button>
+                            <span className={SB_CLS.stepVal}>{sbDetailDraft.pitches === null ? '—' : sbDetailDraft.pitches}</span>
+                            <button aria-label="球数を増やす" disabled={sbGame.scorebook.finished} onClick={() => sbDetailStep('pitches', 1, 1, 30)} className={SB_CLS.stepBtn}>＋</button>
+                          </div>
+                          <p className={SB_CLS.note + ' mt-1 ml-[72px]'}>
+                            ファウル（カット）は球数に含めてください。カウントは2ストライクのままです。
+                            {(sbDetailDraft.countB !== null || sbDetailDraft.countS !== null) && (
+                              <span>このカウントなら最低{(sbDetailDraft.countB || 0) + (sbDetailDraft.countS || 0) + 1}球です。</span>
+                            )}
+                          </p>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="w-16 text-sm font-bold text-gray-700">打球方向</span>
+                        <div className="flex items-center gap-2">
+                          <span className={'w-16 shrink-0 ' + SB_CLS.label}>打球方向</span>
                           {[['L', '左'], ['C', '中'], ['R', '右']].map(([value, label]) => (
-                            <button key={value} disabled={sbGame.scorebook.finished} aria-pressed={sbDetailDraft.direction === value} onClick={() => setSbDetailDraft(prev => ({ ...prev, direction: prev.direction === value ? null : value }))} className={`px-4 py-2 rounded-lg text-sm font-bold disabled:opacity-50 ${sbDetailDraft.direction === value ? 'bg-indigo-500 text-white' : 'bg-white border border-gray-300 text-gray-700'}`}>{label}</button>
+                            <button key={value} disabled={sbGame.scorebook.finished} aria-pressed={sbDetailDraft.direction === value} onClick={() => setSbDetailDraft(prev => ({ ...prev, direction: prev.direction === value ? null : value }))} className={SB_CLS.chip(sbDetailDraft.direction === value)}>{label}</button>
                           ))}
-                          {Object.values(sbDetailDraft).some(v => v !== null) && (
-                            <button disabled={sbGame.scorebook.finished} onClick={() => setSbDetailDraft(emptySbDetailDraft())} className="ml-auto px-3 py-2 rounded-lg bg-white border border-gray-300 text-sm font-bold text-gray-600 disabled:opacity-50">入力を消す</button>
-                          )}
                         </div>
-                        <p className="text-xs text-gray-500">カウントは打席が終わった時点のボール−ストライクです。四死球・三振では結果に合わせて自動で直します。もう一度タップすると選択を外せます。</p>
+                        {Object.values(sbDetailDraft).some(v => v !== null) && (
+                          <div className="flex justify-end">
+                            <button disabled={sbGame.scorebook.finished} onClick={() => setSbDetailDraft(emptySbDetailDraft())} className={SB_CLS.secondaryBtn + ' whitespace-nowrap'}>入力を消す</button>
+                          </div>
+                        )}
+                        <p className={SB_CLS.note}>カウントは打席が終わった時点のボール−ストライクです。四死球・三振では結果に合わせて自動で直します。もう一度タップすると選択を外せます。</p>
                       </div>
                     )}
                   </div>
 
                   <div className="grid grid-cols-4 gap-2 mt-3">
                     {SB_RESULTS.map(r => (
-                      <button key={r.key} onClick={() => sbRecordAtBat(r.key)} disabled={sbGame.scorebook.finished} className="py-3 rounded-lg bg-blue-500 text-white font-bold text-sm hover:bg-blue-600 disabled:opacity-50">{r.label}{r.sub && <span className="block text-[10px] font-normal opacity-90 mt-0.5">{r.sub}</span>}</button>
+                      <button key={r.key} onClick={() => sbRecordAtBat(r.key)} disabled={sbGame.scorebook.finished} className="h-16 px-0.5 rounded-lg bg-blue-500 text-white font-bold text-[13px] whitespace-nowrap flex flex-col items-center justify-center transition active:scale-[0.98] hover:bg-blue-600 disabled:opacity-50">{r.label}{r.sub && <span className="block text-[10px] leading-tight font-normal opacity-90 mt-0.5 whitespace-normal">{r.sub}</span>}</button>
                     ))}
                   </div>
 
                   <div className="flex gap-2 mt-3">
-                    <button onClick={() => sbRemoveEvent(sbGame.scorebook.events.length - 1)} disabled={sbGame.scorebook.events.length === 0} className="flex-1 py-2.5 bg-white border border-gray-300 rounded-lg text-sm font-bold disabled:opacity-50">1つ戻る</button>
-                    <button onClick={() => sbPushEvent({ type: 'change' })} disabled={sbGame.scorebook.finished} className="flex-1 py-2.5 bg-white border border-gray-300 rounded-lg text-sm font-bold disabled:opacity-50">チェンジ（攻守交代）</button>
+                    <button onClick={() => sbRemoveEvent(sbGame.scorebook.events.length - 1)} disabled={sbGame.scorebook.events.length === 0} className={SB_CLS.secondaryBtn + ' flex-1 whitespace-nowrap'}>1つ戻る</button>
+                    <button onClick={() => sbPushEvent({ type: 'change' })} disabled={sbGame.scorebook.finished} className={SB_CLS.secondaryBtn + ' flex-1 whitespace-nowrap'}>チェンジ（攻守交代）</button>
                   </div>
 
-                  <div className="mt-4 border-t pt-3">
-                    <div className="text-sm font-bold text-gray-700 mb-2">打席以外のプレー（走者）</div>
+                  <div className="mt-4 border-t border-gray-200 pt-3">
+                    <div className={SB_CLS.label + ' mb-2'}>打席以外のプレー（走者）</div>
                     <div className="grid grid-cols-4 gap-2">
                       {[['SB', '盗塁'], ['CS', '盗塁死'], ['PO', '牽制アウト'], ['WP', '暴投・捕逸']].map(([play, label]) => (
-                        <button key={play} disabled={sbGame.scorebook.finished} onClick={() => {
+                        <button key={play} disabled={sbGame.scorebook.finished} aria-pressed={sbRunnerPlay === play} onClick={() => {
                           if (play === 'WP' || sbState.battingSide === 'them') sbRecordRunnerPlay(play, null);
                           else setSbRunnerPlay(sbRunnerPlay === play ? null : play);
-                        }} className={`py-2.5 rounded-lg border font-bold text-sm disabled:opacity-50 ${sbRunnerPlay === play ? 'bg-amber-100 border-amber-400 text-amber-800' : 'bg-white border-gray-300 text-gray-700'}`}>{label}</button>
+                        }} className={SB_CLS.amberGridChip(sbRunnerPlay === play)}>{label}</button>
                       ))}
                     </div>
                     {sbRunnerPlay && sbState.battingSide === 'us' && (
                       <div className="flex gap-2 mt-2">
-                        <select value={sbRunnerPlayerId} onChange={(e) => setSbRunnerPlayerId(e.target.value)} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                        <select value={sbRunnerPlayerId} onChange={(e) => setSbRunnerPlayerId(e.target.value)} className={'flex-1 min-w-0 ' + SB_CLS.select}>
                           <option value="">走者を選ぶ（任意）</option>
                           {sbState.order.map(id => <option key={id} value={id}>{playerNameById(id)}</option>)}
                         </select>
-                        <button onClick={() => sbRecordRunnerPlay(sbRunnerPlay, sbRunnerPlayerId)} className="px-4 py-2 bg-amber-500 text-white rounded-lg text-sm font-bold">記録</button>
-                        <button onClick={() => { setSbRunnerPlay(null); setSbRunnerPlayerId(''); }} className="px-3 py-2 bg-gray-100 rounded-lg text-sm">やめる</button>
+                        <button onClick={() => sbRecordRunnerPlay(sbRunnerPlay, sbRunnerPlayerId)} className="min-h-[44px] px-4 rounded-lg bg-amber-500 text-white text-sm font-bold transition active:scale-[0.98] shrink-0">記録</button>
+                        <button onClick={() => { setSbRunnerPlay(null); setSbRunnerPlayerId(''); }} className={SB_CLS.secondaryBtn + ' shrink-0'}>やめる</button>
                       </div>
                     )}
-                    <p className="text-xs text-gray-500 mt-2">盗塁は選んだ選手の個人成績（盗塁数）にも反映されます。盗塁死・牽制アウトはアウトカウントに加算されます。進塁後の走者の位置は、上の走者チップで合わせてください。得点が入った場合は、先に上の「このプレーの得点」を合わせてから記録してください。</p>
+                    <p className={SB_CLS.note + ' mt-2'}>盗塁は選んだ選手の個人成績（盗塁数）にも反映されます。盗塁死・牽制アウトはアウトカウントに加算されます。進塁後の走者の位置は、上の走者チップで合わせてください。得点が入った場合は、先に上の「得点」を合わせてから記録してください。</p>
                   </div>
                 </div>
 
-                <div className="bg-white rounded-lg p-4 shadow-sm border border-gray-200 mt-3">
-                  <h3 className="font-bold text-gray-800 mb-2">記録ログ</h3>
+                <div className={SB_CLS.card + ' mt-3'}>
+                  <h3 className={SB_CLS.heading + ' mb-2'}>記録ログ</h3>
                   {sbGame.scorebook.events.length === 0 ? (
                     <p className="text-sm text-gray-500">まだ記録がありません</p>
                   ) : (
@@ -3045,7 +3091,7 @@ const BaseballAICoach = () => {
                       {[...sbGame.scorebook.events].map((ev, i) => ({ ev, i })).reverse().map(({ ev, i }) => (
                         <li key={i} className="flex items-center justify-between gap-2">
                           <span>{sbEventLabel(ev, playerNameById)}</span>
-                          <button onClick={() => sbRemoveEvent(i)} className="text-xs text-red-500 hover:underline whitespace-nowrap">削除</button>
+                          <button onClick={() => sbRemoveEvent(i)} className="shrink-0 px-2 py-2 text-xs font-bold text-red-500 whitespace-nowrap">削除</button>
                         </li>
                       ))}
                     </ul>
